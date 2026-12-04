@@ -97,7 +97,8 @@ ShoFast/
 │   ├── 04_BACKEND_API_SPEC.md
 │   ├── 05_ANDROID_ACCESSIBILITY_ENGINE.md
 │   ├── 06_UI_UX_DESIGN_SYSTEM.md
-│   └── 07_DEVELOPMENT_ROADMAP.md
+│   ├── 07_DEVELOPMENT_ROADMAP.md
+│   └── 08_FIGMA_VS_FINAL_SPEC_DIFF.md
 ├── backend/                        # Python FastAPI + Docker (Phase 1–2)
 ├── android/                        # Kotlin + Jetpack Compose App (Phase 3–6)
 ├── AGENTS.md                       # AI coding agent instructions, anti-bot & auto-push rules
@@ -160,6 +161,7 @@ This repository follows **GitHub Flow** and **Conventional Commits** (`<type>(<s
 - [`Docs/05_ANDROID_ACCESSIBILITY_ENGINE.md`](Docs/05_ANDROID_ACCESSIBILITY_ENGINE.md) — Android Accessibility Service state machine & Humanizer engine
 - [`Docs/06_UI_UX_DESIGN_SYSTEM.md`](Docs/06_UI_UX_DESIGN_SYSTEM.md) — Design tokens & Jetpack Compose UI mapping
 - [`Docs/07_DEVELOPMENT_ROADMAP.md`](Docs/07_DEVELOPMENT_ROADMAP.md) — Monorepo layout & phased implementation roadmap
+- [`Docs/08_FIGMA_VS_FINAL_SPEC_DIFF.md`](Docs/08_FIGMA_VS_FINAL_SPEC_DIFF.md) — Summary of differences between initial Figma designs and final specs
 
 ---
 

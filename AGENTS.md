@@ -36,6 +36,7 @@ Sebelum menulis kode pada modul mana pun, baca dokumen spesifikasi terkait di ba
 6. **Mesin Accessibility Service Android**: [`Docs/05_ANDROID_ACCESSIBILITY_ENGINE.md`](file:///c:/ShoFast/Docs/05_ANDROID_ACCESSIBILITY_ENGINE.md)
 7. **Design System & Komponen Jetpack Compose**: [`Docs/06_UI_UX_DESIGN_SYSTEM.md`](file:///c:/ShoFast/Docs/06_UI_UX_DESIGN_SYSTEM.md)
 8. **Struktur Monorepo & Roadmap Coding**: [`Docs/07_DEVELOPMENT_ROADMAP.md`](file:///c:/ShoFast/Docs/07_DEVELOPMENT_ROADMAP.md)
+9. **Ringkasan Perbedaan Desain Figma vs Spesifikasi Final**: [`Docs/08_FIGMA_VS_FINAL_SPEC_DIFF.md`](file:///c:/ShoFast/Docs/08_FIGMA_VS_FINAL_SPEC_DIFF.md)
 
 ---
 
