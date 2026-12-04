@@ -129,8 +129,8 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: S8 tertutup (`Dockerfile` non-root, `.env` di `.gitignore`, tidak ada secret hardcoded di `docker-compose.yml`).
   - **Suggested Commit**: `build(backend): scaffold fastapi with non-root docker and postgres healthcheck`
 
-- [ ] **Micro-Step `1.2` — SQLAlchemy 2.0 Async Models & Migrasi Awal Alembic**
-  - **Tujuan & File Target**: Membuat `backend/app/db/session.py`, `backend/app/db/models.py` (8 tabel: `owners`, `devices`, `device_settings`, `batch_jobs`, `batch_job_items`, `queue_items`, `queue_item_products`, `automation_logs`), `backend/alembic.ini`, `backend/alembic/env.py`, dan migrasi awal `0001_initial_schema.py` + `backend/tests/test_migrations.py`.
+- [x] **Micro-Step `1.2` — SQLAlchemy 2.0 Async Models & Migrasi Awal Alembic**
+  - **Tujuan & File Target**: Membuat `backend/app/db/models.py` (8 tabel: `owners`, `devices`, `device_settings`, `batch_jobs`, `batch_job_items`, `queue_items`, `queue_item_products`, `automation_logs`), `backend/alembic.ini`, `backend/alembic/env.py`, dan migrasi awal `0001_initial_schema.py` + `backend/tests/test_migrations.py`, serta menyalin folder `alembic/` ke `backend/Dockerfile`.
   - **Pre-Flight Collision Risk**: Enum PostgreSQL (`queue_status`, `batch_status`, `batch_item_status`, `log_status`), `GENERATED ALWAYS AS IDENTITY` pada `sequence_number`, dan `UNIQUE (queue_item_id, sort_order)` bisa gagal saat `downgrade`/`upgrade` bila urutan drop tidak tepat.
   - **Verification Gate**: `alembic upgrade head`, `alembic downgrade base`, `alembic upgrade head` ulang di CI/lokal `postgres:16-alpine` + `pytest backend/tests/test_migrations.py` lolos 100%.
   - **Security & Anti-Bot Audit Gate**: S1 & S2 tertutup — nol policy `user_id IS NULL`; seluruh akses DB lewat FastAPI; cek indeks performa & constraint `CHECK (sort_order BETWEEN 1 AND 6)`.

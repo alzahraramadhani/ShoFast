@@ -11,7 +11,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Alembic files (alembic.ini and alembic/) will be copied here in Micro-Step 1.2.
+COPY alembic.ini .
+COPY alembic ./alembic
 COPY app ./app
 
 RUN mkdir -p /tmp/shofast_cache && chown -R appuser:appgroup /app /tmp/shofast_cache
