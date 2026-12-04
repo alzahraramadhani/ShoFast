@@ -221,7 +221,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: S2 tertutup (analitik query di service layer terautentikasi, tanpa RLS bypass); device token hanya bisa klaim/update antrean milik `target_device_id`-nya (atau eksplisit authorized owner action untuk manajemen silang A53/A54).
   - **Suggested Commit**: `feat(backend): add single queue crud atomic claim sse and wib analytics`
 
-- [ ] **Micro-Step `3.3` — Crash-Recoverable Async Batch Ingestion (`202 Accepted` + `batch_job_items`)**
+- [x] **Micro-Step `3.3` — Crash-Recoverable Async Batch Ingestion (`202 Accepted` + `batch_job_items`)**
   - **Tujuan & File Target**: Membuat `backend/app/services/batch_worker.py`, endpoint `POST /api/v1/queue/batch` (`202 Accepted`), `GET /api/v1/queue/batch/{batch_id}`, `POST /api/v1/queue/batch/{batch_id}/retry-failed`, dan `backend/tests/test_batch_worker.py`.
   - **Pre-Flight Collision Risk**: Request HTTP timeout saat memproses 30–50 video secara sinkron; hilangnya state batch bila container restart; atau caption duplikat antarpengunggahan batch.
   - **Verification Gate**: `pytest` memverifikasi pembatasan maks 50 baris, validasi 1–6 produk/baris, isolasi error (1 baris rusak tidak menggagalkan baris lain), pemulihan item `processing` yang menggantung saat startup, generasi caption unik per baris, serta retry baris yang gagal.

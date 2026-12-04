@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.db.models import LogStatus, QueueStatus
+from app.db.models import BatchItemStatus, BatchStatus, LogStatus, QueueStatus
 
 
 class DevicePairRequest(BaseModel):
@@ -404,3 +404,58 @@ class OfflineSyncBatchResponse(BaseModel):
 
     results: list[OfflineMutationResult]
     server_time: datetime
+
+
+class BatchCreateRequest(BaseModel):
+    """Request payload to start a crash-recoverable async batch ingestion job (1..50 lines)."""
+
+    target_device_id: uuid.UUID
+    raw_lines: list[str] = Field(min_length=1)
+    daily_quota: int = Field(ge=1, le=30)
+    window_start: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$")
+    window_end: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$")
+    min_cooldown_minutes: int = Field(default=45, ge=15, le=720)
+    global_keywords: str | None = Field(default=None, max_length=200)
+
+
+class BatchJobResponse(BaseModel):
+    """Summary state of an asynchronous batch ingestion job."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    target_device_id: uuid.UUID
+    total_items: int
+    processed_items: int
+    succeeded_items: int
+    failed_items: int
+    status: BatchStatus
+    daily_quota: int
+    window_start: time
+    window_end: time
+    min_cooldown_minutes: int
+    global_keywords: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class BatchJobItemResponse(BaseModel):
+    """Per-line status and error detail inside a batch ingestion job."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    batch_id: uuid.UUID
+    line_number: int
+    raw_line: str
+    status: BatchItemStatus
+    queue_item_id: uuid.UUID | None = None
+    error_message: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class BatchJobDetailResponse(BatchJobResponse):
+    """Full batch job progress including per-line items."""
+
+    items: list[BatchJobItemResponse]

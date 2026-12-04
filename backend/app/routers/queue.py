@@ -17,6 +17,10 @@ from sqlalchemy.orm import selectinload
 from app.config import get_settings
 from app.db.models import (
     AutomationLog,
+    BatchItemStatus,
+    BatchJob,
+    BatchJobItem,
+    BatchStatus,
     Device,
     DeviceSettings,
     LogStatus,
@@ -28,6 +32,10 @@ from app.db.session import get_db
 from app.errors import AppError, ErrorCode
 from app.middleware.auth import get_current_device
 from app.models.schemas import (
+    BatchCreateRequest,
+    BatchJobDetailResponse,
+    BatchJobItemResponse,
+    BatchJobResponse,
     OfflineMutationResult,
     OfflineSyncBatchRequest,
     OfflineSyncBatchResponse,
@@ -46,9 +54,15 @@ from app.models.schemas import (
 from app.routers.events import event_bus
 from app.routers.logs import redact_node_dump
 from app.routers.settings import resolve_target_device
+from app.services.batch_worker import MAX_BATCH_LINES, schedule_batch_processing
 from app.services.media_cache import compute_dynamic_cache_expiry, delete_cached_video
 from app.services.media_signer import build_signed_media_url
-from app.services.scheduler import WIB, generate_random_window_slots, to_wib
+from app.services.scheduler import (
+    WIB,
+    generate_random_window_slots,
+    to_wib,
+    validate_window_parameters,
+)
 from app.services.url_validator import validate_url_syntax_and_host
 
 logger = logging.getLogger(__name__)
@@ -564,6 +578,215 @@ async def list_queue_items(
         ),
         server_time=datetime.now(UTC),
     )
+
+
+def _trigger_batch_worker(batch_id: uuid.UUID) -> None:
+    """Spawn async background ingestion worker for batch_id (patchable in unit tests)."""
+    schedule_batch_processing(batch_id)
+
+
+def _parse_hhmm(raw: str) -> time:
+    parts = [int(p) for p in raw.split(":")]
+    if len(parts) == 2:
+        return time(parts[0], parts[1], 0)
+    return time(parts[0], parts[1], parts[2])
+
+
+@router.post(
+    "/batch",
+    response_model=BatchJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["Batch"],
+)
+async def create_batch_job(
+    body: BatchCreateRequest,
+    current_device: Annotated[Device, Depends(get_current_device)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> BatchJobResponse:
+    """Persist crash-recoverable batch lines and enqueue async processing (202 Accepted)."""
+    if len(body.raw_lines) > MAX_BATCH_LINES:
+        raise AppError(
+            code=ErrorCode.BATCH_LINE_LIMIT_EXCEEDED,
+            message=f"Maximum {MAX_BATCH_LINES} lines are allowed per batch job.",
+            status_code=422,
+            details={"max_lines": MAX_BATCH_LINES, "received": len(body.raw_lines)},
+        )
+
+    target_device = await resolve_target_device(db, current_device, body.target_device_id)
+    win_start = _parse_hhmm(body.window_start)
+    win_end = _parse_hhmm(body.window_end)
+    try:
+        validate_window_parameters(
+            daily_quota=body.daily_quota,
+            window_start=win_start,
+            window_end=win_end,
+            min_cooldown_minutes=body.min_cooldown_minutes,
+        )
+    except ValueError as exc:
+        raise AppError(
+            code=ErrorCode.WINDOW_INFEASIBLE,
+            message=str(exc),
+            status_code=422,
+        ) from exc
+
+    batch = BatchJob(
+        owner_id=current_device.owner_id,
+        target_device_id=target_device.id,
+        total_items=len(body.raw_lines),
+        processed_items=0,
+        succeeded_items=0,
+        failed_items=0,
+        status=BatchStatus.PENDING,
+        daily_quota=body.daily_quota,
+        window_start=win_start,
+        window_end=win_end,
+        min_cooldown_minutes=body.min_cooldown_minutes,
+        global_keywords=body.global_keywords,
+    )
+    db.add(batch)
+    await db.flush()
+
+    for line_no, raw_line in enumerate(body.raw_lines, start=1):
+        db.add(
+            BatchJobItem(
+                batch_id=batch.id,
+                line_number=line_no,
+                raw_line=raw_line.strip(),
+                status=BatchItemStatus.PENDING,
+            )
+        )
+
+    await db.commit()
+    await db.refresh(batch)
+
+    _trigger_batch_worker(batch.id)
+    return BatchJobResponse.model_validate(batch)
+
+
+@router.get(
+    "/batch/{batch_id}",
+    response_model=BatchJobDetailResponse,
+    tags=["Batch"],
+)
+async def get_batch_job(
+    batch_id: uuid.UUID,
+    current_device: Annotated[Device, Depends(get_current_device)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> BatchJobDetailResponse:
+    """Return batch job progress summary and per-line item results."""
+    stmt = (
+        select(BatchJob)
+        .options(selectinload(BatchJob.items))
+        .where(BatchJob.id == batch_id)
+        .execution_options(populate_existing=True)
+    )
+    batch = (await db.execute(stmt)).scalar_one_or_none()
+    if batch is None:
+        raise AppError(
+            code=ErrorCode.NOT_FOUND,
+            message="Batch job not found.",
+            status_code=404,
+        )
+    if batch.owner_id != current_device.owner_id:
+        raise AppError(
+            code=ErrorCode.FORBIDDEN_DEVICE_SCOPE,
+            message="Batch job belongs to another owner.",
+            status_code=403,
+        )
+
+    sorted_items = sorted(batch.items, key=lambda it: it.line_number)
+    return BatchJobDetailResponse(
+        id=batch.id,
+        target_device_id=batch.target_device_id,
+        total_items=batch.total_items,
+        processed_items=batch.processed_items,
+        succeeded_items=batch.succeeded_items,
+        failed_items=batch.failed_items,
+        status=batch.status,
+        daily_quota=batch.daily_quota,
+        window_start=batch.window_start,
+        window_end=batch.window_end,
+        min_cooldown_minutes=batch.min_cooldown_minutes,
+        global_keywords=batch.global_keywords,
+        created_at=batch.created_at,
+        updated_at=batch.updated_at,
+        items=[BatchJobItemResponse.model_validate(it) for it in sorted_items],
+    )
+
+
+@router.post(
+    "/batch/{batch_id}/retry-failed",
+    response_model=BatchJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["Batch"],
+)
+async def retry_failed_batch_lines(
+    batch_id: uuid.UUID,
+    current_device: Annotated[Device, Depends(get_current_device)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> BatchJobResponse:
+    """Reset only failed lines in an existing batch job and re-enqueue async processing."""
+    batch = (
+        await db.execute(select(BatchJob).where(BatchJob.id == batch_id).with_for_update())
+    ).scalar_one_or_none()
+    if batch is None:
+        raise AppError(
+            code=ErrorCode.NOT_FOUND,
+            message="Batch job not found.",
+            status_code=404,
+        )
+    if batch.owner_id != current_device.owner_id:
+        raise AppError(
+            code=ErrorCode.FORBIDDEN_DEVICE_SCOPE,
+            message="Batch job belongs to another owner.",
+            status_code=403,
+        )
+
+    now_utc = datetime.now(UTC)
+    failed_items = list(
+        (
+            await db.execute(
+                select(BatchJobItem).where(
+                    BatchJobItem.batch_id == batch_id,
+                    BatchJobItem.status == BatchItemStatus.FAILED,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    if failed_items:
+        for item in failed_items:
+            item.status = BatchItemStatus.PENDING
+            item.error_message = None
+            item.updated_at = now_utc
+
+        succeeded_count = int(
+            (
+                await db.execute(
+                    select(func.count())
+                    .select_from(BatchJobItem)
+                    .where(
+                        BatchJobItem.batch_id == batch_id,
+                        BatchJobItem.status == BatchItemStatus.SUCCEEDED,
+                    )
+                )
+            ).scalar_one()
+            or 0
+        )
+        batch.succeeded_items = succeeded_count
+        batch.failed_items = 0
+        batch.processed_items = succeeded_count
+        batch.status = BatchStatus.PROCESSING
+        batch.updated_at = now_utc
+        await db.commit()
+        await db.refresh(batch)
+        _trigger_batch_worker(batch.id)
+    else:
+        await db.commit()
+
+    return BatchJobResponse.model_validate(batch)
 
 
 @router.get("/{queue_id}", response_model=QueueItemResponse)

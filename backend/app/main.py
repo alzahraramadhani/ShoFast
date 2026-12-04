@@ -18,6 +18,10 @@ from app.logging_config import configure_logging, request_id_ctx
 from app.middleware.security import SecurityHeadersMiddleware
 from app.routers import ai, auth_devices, events, logs, media, queue, shopee, tiktok
 from app.routers import settings as settings_router
+from app.services.batch_worker import (
+    cancel_active_batch_tasks,
+    recover_interrupted_batch_jobs,
+)
 from app.services.media_cache import periodic_cache_cleanup_loop
 
 
@@ -68,9 +72,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     cleanup_task: asyncio.Task[None] | None = None
     if settings.app_env != "test":
         cleanup_task = asyncio.create_task(periodic_cache_cleanup_loop())
+        with contextlib.suppress(Exception):
+            await recover_interrupted_batch_jobs(auto_schedule=True)
     try:
         yield
     finally:
+        await cancel_active_batch_tasks()
         if cleanup_task is not None:
             cleanup_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
