@@ -13,6 +13,7 @@ from app.config import get_settings
 from app.db.session import check_database_ready, dispose_engine
 from app.errors import AppError, ErrorCode, register_exception_handlers
 from app.logging_config import configure_logging, request_id_ctx
+from app.middleware.security import SecurityHeadersMiddleware
 
 
 class RequestIdMiddleware:
@@ -86,6 +87,7 @@ def create_app() -> FastAPI:
             "Range",
         ],
     )
+    application.add_middleware(SecurityHeadersMiddleware)
     application.add_middleware(RequestIdMiddleware)
     register_exception_handlers(application)
 

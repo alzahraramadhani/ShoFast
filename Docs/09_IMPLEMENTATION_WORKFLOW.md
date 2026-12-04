@@ -136,7 +136,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: S1 & S2 tertutup — nol policy `user_id IS NULL`; seluruh akses DB lewat FastAPI; cek indeks performa & constraint `CHECK (sort_order BETWEEN 1 AND 6)`.
   - **Suggested Commit**: `feat(db): add sqlalchemy models and initial alembic migration`
 
-- [ ] **Micro-Step `1.3` — Middleware Autentikasi Device Token, Signed Media URL & Rate Limiter**
+- [x] **Micro-Step `1.3` — Middleware Autentikasi Device Token, Signed Media URL & Rate Limiter**
   - **Tujuan & File Target**: Membuat `backend/app/middleware/auth.py`, `backend/app/services/media_signer.py`, `backend/app/middleware/security.py` (CORS allowlist terkonfigurasi, security headers, rate limit), dan `backend/tests/test_auth_security.py`.
   - **Pre-Flight Collision Risk**: `BaseHTTPMiddleware` FastAPI dapat mengganggu SSE streaming jika tidak hati-hati — gunakan dependency injection `Depends(get_current_device)` + pure ASGI headers middleware.
   - **Verification Gate**: `pytest backend/tests/test_auth_security.py` menguji token valid, token salah, token di-revoke (`is_active=false`), expired signed media URL, dan verifikasi `hmac.compare_digest`.
