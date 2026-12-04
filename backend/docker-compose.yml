@@ -1,0 +1,44 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-shofast}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-shofast}
+      POSTGRES_DB: ${POSTGRES_DB:-shofast}
+    ports:
+      - "5432:5432"
+    volumes:
+      - shofast_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-shofast} -d ${POSTGRES_DB:-shofast}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    mem_limit: 512m
+    restart: unless-stopped
+
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://shofast:shofast@postgres:5432/shofast}
+      DB_POOL_PRE_PING: ${DB_POOL_PRE_PING:-true}
+      DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-300}
+      TEMP_VIDEO_DIR: /tmp/shofast_cache
+    volumes:
+      - shofast_video_cache:/tmp/shofast_cache
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 1536m
+    cpus: 2.0
+    restart: unless-stopped
+
+volumes:
+  shofast_pg_data:
+  shofast_video_cache:

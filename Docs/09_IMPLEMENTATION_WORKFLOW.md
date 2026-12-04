@@ -122,8 +122,8 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
 
 ### Phase 1 — Backend Foundation, PostgreSQL & Security (4 Micro-Steps)
 
-- [ ] **Micro-Step `1.1` — Scaffold FastAPI, Config Managed PG, Non-Root Dockerfile & Compose**
-  - **Tujuan & File Target**: Membuat `backend/app/main.py`, `backend/app/config.py`, `backend/requirements.txt` (versi ter-pin), `backend/.env.example`, `backend/Dockerfile` (user non-root `appuser` + `HEALTHCHECK` + copy `alembic/`), `backend/docker-compose.yml` (FastAPI + `postgres:16-alpine` + named volumes + batas CPU/RAM), serta endpoint `/health` & `/health/ready`.
+- [x] **Micro-Step `1.1` — Scaffold FastAPI, Config Managed PG, Non-Root Dockerfile & Compose**
+  - **Tujuan & File Target**: Membuat `backend/app/main.py`, `backend/app/config.py`, `backend/app/errors.py`, `backend/app/logging_config.py`, `backend/app/db/session.py`, `backend/pyproject.toml`, `backend/requirements.txt` (versi ter-pin), `backend/.env.example`, `backend/Dockerfile` (user non-root `appuser` + `HEALTHCHECK`), `backend/docker-compose.yml` (FastAPI + `postgres:16-alpine` + named volumes + batas CPU/RAM), serta endpoint `/health`, `/health/ready`, dan unit tests awal (`backend/tests/test_health_and_config.py`).
   - **Pre-Flight Collision Risk**: Konflik port `8000`/`5432` lokal, missing binary `ffmpeg` di image Docker, atau koneksi DB putus pada Neon *scale-to-zero*.
   - **Verification Gate**: `docker compose up -d --build`, `GET /health` → `200 OK`, `GET /health/ready` memverifikasi query `SELECT 1` ke `postgres:16-alpine` dengan `pool_pre_ping=True`, `pool_recycle=300`.
   - **Security & Anti-Bot Audit Gate**: S8 tertutup (`Dockerfile` non-root, `.env` di `.gitignore`, tidak ada secret hardcoded di `docker-compose.yml`).
