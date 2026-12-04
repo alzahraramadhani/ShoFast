@@ -182,7 +182,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: S4 tertutup — `task_id` tervalidasi regex `^[a-zA-Z0-9_-]{16,64}$` + `Path.resolve().is_relative_to(...)` + auth/signed URL.
   - **Suggested Commit**: `feat(backend): add local thumbnail extraction and signed serving endpoint`
 
-- [ ] **Micro-Step `2.5` — Streaming Video HTTP Range, Cache Delete & Dynamic TTL**
+- [x] **Micro-Step `2.5` — Streaming Video HTTP Range, Cache Delete & Dynamic TTL**
   - **Tujuan & File Target**: Melengkapi `backend/app/routers/media.py` (`GET /api/v1/videos/download/{task_id}`, `DELETE /api/v1/videos/cache/{task_id}`), background TTL cleanup task (`max(24h, scheduled_at + 6h)`), plus mekanisme lazy re-fetch jika file cache terhapus sebelum diunduh HP, dan `backend/tests/test_media_streaming.py`.
   - **Pre-Flight Collision Risk**: CWE-22 path traversal lewat `task_id`, ExoPlayer memutar URL tanpa mengirim header `Authorization`, atau cache terhapus sebelum HP sempat pre-download.
   - **Verification Gate**: `pytest` menguji `Range: bytes=0-1023` (`206 Partial Content`), path traversal `../../etc/passwd` ditolak (`400`/`404`), signed URL expired ditolak (`401`/`403`), dan `DELETE /videos/cache/{task_id}` menghapus MP4 namun tetap menjaga thumbnail bila masih terjadwal.

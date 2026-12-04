@@ -1,5 +1,7 @@
 """FastAPI application entrypoint, middleware, and health endpoints."""
 
+import asyncio
+import contextlib
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -16,6 +18,7 @@ from app.logging_config import configure_logging, request_id_ctx
 from app.middleware.security import SecurityHeadersMiddleware
 from app.routers import auth_devices, logs, media, tiktok
 from app.routers import settings as settings_router
+from app.services.media_cache import periodic_cache_cleanup_loop
 
 
 class RequestIdMiddleware:
@@ -58,12 +61,21 @@ class RequestIdMiddleware:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Initialize logging and temp cache directory on startup; dispose DB on shutdown."""
+    """Initialize logging, temp dir, and periodic TTL cache sweeper on startup."""
     settings = get_settings()
     configure_logging(settings.app_env)
     Path(settings.temp_video_dir).mkdir(parents=True, exist_ok=True)
-    yield
-    await dispose_engine()
+    cleanup_task: asyncio.Task[None] | None = None
+    if settings.app_env != "test":
+        cleanup_task = asyncio.create_task(periodic_cache_cleanup_loop())
+    try:
+        yield
+    finally:
+        if cleanup_task is not None:
+            cleanup_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await cleanup_task
+        await dispose_engine()
 
 
 def create_app() -> FastAPI:
