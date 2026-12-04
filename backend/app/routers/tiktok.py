@@ -14,7 +14,7 @@ from app.middleware.auth import get_current_device
 from app.middleware.security import rate_limit
 from app.models.schemas import TikTokFetchRequest, TikTokFetchResponse
 from app.routers.settings import resolve_target_device
-from app.services.ffmpeg_processor import process_anti_duplicate
+from app.services.ffmpeg_processor import extract_thumbnail, process_anti_duplicate
 from app.services.media_signer import build_signed_media_url
 from app.services.tiktok_downloader import (
     check_duplicate_tiktok_video,
@@ -24,12 +24,19 @@ from app.services.tiktok_downloader import (
 router = APIRouter(prefix="/api/v1/tiktok", tags=["Media"])
 
 
-async def _finalize_media_artifact(raw_path: Path, final_mp4_path: Path) -> tuple[Path, str]:
-    """Run FFmpeg zero-drift anti-duplicate pipeline and clean up raw temp file."""
+async def _finalize_media_artifact(
+    raw_path: Path, final_mp4_path: Path, task_id: str
+) -> tuple[Path, str]:
+    """Run FFmpeg anti-duplicate pipeline, extract local thumbnail, and clean up raw file."""
     try:
         processed = await process_anti_duplicate(
             input_path=raw_path,
             output_path=final_mp4_path,
+        )
+        await extract_thumbnail(
+            video_path=processed.output_path,
+            thumbnail_dir=final_mp4_path.parent / "thumbnails",
+            task_id=task_id,
         )
         return processed.output_path, processed.file_hash_sha256
     finally:
@@ -56,6 +63,7 @@ async def fetch_tiktok_video(
     final_path, final_hash = await _finalize_media_artifact(
         downloaded.raw_file_path,
         final_mp4_path,
+        downloaded.task_id,
     )
 
     is_duplicate = await check_duplicate_tiktok_video(

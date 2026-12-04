@@ -287,7 +287,9 @@ async def test_tiktok_fetch_endpoint_returns_signed_urls_and_duplicate_flag(
             file_hash_sha256=digest,
         )
 
-    async def _fake_finalize(raw_path: Path, final_mp4_path: Path) -> tuple[Path, str]:
+    async def _fake_finalize(
+        raw_path: Path, final_mp4_path: Path, _task_id: str
+    ) -> tuple[Path, str]:
         final_mp4_path.parent.mkdir(parents=True, exist_ok=True)
         raw_path.replace(final_mp4_path)
         return final_mp4_path, digest

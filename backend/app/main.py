@@ -14,7 +14,7 @@ from app.db.session import check_database_ready, dispose_engine
 from app.errors import AppError, ErrorCode, register_exception_handlers
 from app.logging_config import configure_logging, request_id_ctx
 from app.middleware.security import SecurityHeadersMiddleware
-from app.routers import auth_devices, logs, tiktok
+from app.routers import auth_devices, logs, media, tiktok
 from app.routers import settings as settings_router
 
 
@@ -111,6 +111,7 @@ def create_app() -> FastAPI:
     application.include_router(settings_router.router)
     application.include_router(logs.router)
     application.include_router(tiktok.router)
+    application.include_router(media.router)
 
     return application
 

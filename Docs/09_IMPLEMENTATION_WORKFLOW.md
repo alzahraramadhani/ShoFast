@@ -175,8 +175,8 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: Subprocess wajib `asyncio.create_subprocess_exec` (tanpa shell), validasi path input/output, dan batas durasi/ukuran video.
   - **Suggested Commit**: `feat(ffmpeg): add zero-drift anti-duplicate pipeline with semaphore`
 
-- [ ] **Micro-Step `2.4` — Ekstraktor & Cache Thumbnail Lokal (Anti-Expiry `tiktokcdn.com`)**
-  - **Tujuan & File Target**: Menambah ekstraksi frame WebP/JPEG (~25 KB) pada pipeline media dan endpoint `GET /api/v1/thumbnails/{task_id}` di `backend/app/routers/media.py` + unit test.
+- [x] **Micro-Step `2.4` — Ekstraktor & Cache Thumbnail Lokal (Anti-Expiry `tiktokcdn.com`)**
+  - **Tujuan & File Target**: Menambah ekstraksi frame WebP/JPEG (~25 KB) pada `backend/app/services/ffmpeg_processor.py` + `backend/app/routers/tiktok.py`, endpoint `GET /api/v1/thumbnails/{task_id}` di `backend/app/routers/media.py`, dan unit + live tests di `backend/tests/test_thumbnails.py`.
   - **Pre-Flight Collision Risk**: Menyimpan URL CDN TikTok mentah membuat thumbnail gagal dimuat (`403`) beberapa jam kemudian pada `QueueScreen` & `HomeScreen`.
   - **Verification Gate**: `pytest` memastikan setiap fetch TikTok menghasilkan file thumbnail lokal, `GET /api/v1/thumbnails/{task_id}` mengembalikan `image/webp`/`image/jpeg` dengan `Cache-Control`, dan `task_id` invalid ditolak.
   - **Security & Anti-Bot Audit Gate**: S4 tertutup — `task_id` tervalidasi regex `^[a-zA-Z0-9_-]{16,64}$` + `Path.resolve().is_relative_to(...)` + auth/signed URL.

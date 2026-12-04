@@ -6,11 +6,15 @@ import logging
 import random
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from weakref import WeakKeyDictionary
 
 from app.config import get_settings
 from app.errors import AppError, ErrorCode
+from app.services.media_signer import validate_task_id
 from app.services.tiktok_downloader import compute_file_sha256
+
+ThumbnailFormat = Literal["webp", "jpeg"]
 
 logger = logging.getLogger(__name__)
 
@@ -304,4 +308,116 @@ async def process_anti_duplicate(
         duration_sec=max(0, int(round(probe.duration_sec))),
         resolution=f"{probe.width}x{probe.height}",
         has_audio=probe.has_audio,
+    )
+
+
+def build_thumbnail_command(
+    video_path: Path,
+    thumb_path: Path,
+    *,
+    seek_seconds: float = 0.5,
+    format_kind: ThumbnailFormat = "webp",
+) -> list[str]:
+    """Build FFmpeg single-frame thumbnail command (WebP primary, JPEG fallback)."""
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-ss",
+        f"{seek_seconds:.2f}",
+        "-i",
+        str(video_path),
+        "-vframes",
+        "1",
+        "-vf",
+        "scale=480:-2",
+    ]
+    if format_kind == "webp":
+        cmd.extend(["-c:v", "libwebp", "-quality", "80", str(thumb_path)])
+    else:
+        cmd.extend(["-q:v", "4", str(thumb_path)])
+    return cmd
+
+
+async def extract_thumbnail(
+    video_path: Path,
+    thumbnail_dir: Path,
+    task_id: str,
+    *,
+    allowed_dir: Path | None = None,
+    timeout_seconds: float = 20.0,
+) -> Path:
+    """Extract a lightweight local thumbnail (~25 KB) to avoid TikTok CDN URL expiry."""
+    tid = validate_task_id(task_id)
+    settings = get_settings()
+    base_dir = (allowed_dir or Path(settings.temp_video_dir)).resolve()
+    vid_resolved = video_path.resolve()
+    thumbs_resolved = thumbnail_dir.resolve()
+
+    if not vid_resolved.is_relative_to(base_dir) or not thumbs_resolved.is_relative_to(base_dir):
+        raise AppError(
+            code=ErrorCode.TASK_ID_INVALID,
+            message="Thumbnail paths must stay inside cache directory.",
+            status_code=400,
+        )
+
+    if not vid_resolved.is_file():
+        raise AppError(
+            code=ErrorCode.FFMPEG_FAILED,
+            message="Source video file for thumbnail extraction does not exist.",
+            status_code=502,
+        )
+
+    thumbs_resolved.mkdir(parents=True, exist_ok=True)
+    attempts: list[tuple[ThumbnailFormat, float, str]] = [
+        ("webp", 0.5, "webp"),
+        ("webp", 0.0, "webp"),
+        ("jpeg", 0.5, "jpg"),
+        ("jpeg", 0.0, "jpg"),
+    ]
+
+    for fmt, seek_sec, ext in attempts:
+        tmp_thumb = (thumbs_resolved / f"{tid}.tmp.{ext}").resolve()
+        final_thumb = (thumbs_resolved / f"{tid}.{ext}").resolve()
+        tmp_thumb.unlink(missing_ok=True)
+        cmd = build_thumbnail_command(
+            vid_resolved,
+            tmp_thumb,
+            seek_seconds=seek_sec,
+            format_kind=fmt,
+        )
+        try:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+            except FileNotFoundError as exc:
+                raise AppError(
+                    code=ErrorCode.FFMPEG_FAILED,
+                    message="ffmpeg binary is unavailable.",
+                    status_code=502,
+                ) from exc
+
+            try:
+                await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
+            except TimeoutError as exc:
+                proc.kill()
+                await proc.wait()
+                raise AppError(
+                    code=ErrorCode.FFMPEG_TIMEOUT,
+                    message="Thumbnail extraction timed out.",
+                    status_code=504,
+                ) from exc
+
+            if proc.returncode == 0 and tmp_thumb.is_file() and tmp_thumb.stat().st_size > 0:
+                tmp_thumb.replace(final_thumb)
+                return final_thumb
+        finally:
+            tmp_thumb.unlink(missing_ok=True)
+
+    raise AppError(
+        code=ErrorCode.FFMPEG_FAILED,
+        message="Failed to extract local video thumbnail.",
+        status_code=502,
     )
