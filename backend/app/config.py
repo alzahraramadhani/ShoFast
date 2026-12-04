@@ -32,7 +32,7 @@ class Settings(BaseSettings):
 
     llm_provider: Literal["gemini", "openai", "groq"] = "gemini"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-4-hydrogen"
     openai_api_key: str = ""
     groq_api_key: str = ""
 

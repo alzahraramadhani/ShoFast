@@ -27,7 +27,7 @@ from app.db.models import (
     QueueItemProduct,
     QueueStatus,
 )
-from app.db.session import dispose_engine, get_session_factory
+from app.db.session import check_database_ready, dispose_engine, get_session_factory
 
 
 def test_orm_metadata_contains_all_8_tables_and_hardened_columns() -> None:
@@ -152,13 +152,11 @@ def test_alembic_offline_upgrade_and_downgrade_sql() -> None:
 
 
 async def test_live_postgres_constraints_triggers_and_view() -> None:
-    if os.getenv("GITHUB_ACTIONS") != "true":
-        pytest.skip(
-            "Live PostgreSQL constraint/trigger test runs in CI against postgres:16-alpine."
-        )
-
     get_settings.cache_clear()
     await dispose_engine()
+    if os.getenv("GITHUB_ACTIONS") != "true" and not await check_database_ready():
+        await dispose_engine()
+        pytest.skip("Live postgres:16-alpine not reachable locally.")
     session_factory = get_session_factory()
     owner_id: uuid.UUID | None = None
 

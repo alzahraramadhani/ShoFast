@@ -113,6 +113,6 @@ def test_production_settings_reject_weak_secrets() -> None:
 
 
 async def test_live_postgres_readiness_when_available() -> None:
-    if os.getenv("GITHUB_ACTIONS") != "true":
-        pytest.skip("Live postgres:16-alpine readiness runs in CI or when Docker Postgres is up.")
+    if os.getenv("GITHUB_ACTIONS") != "true" and not await check_database_ready():
+        pytest.skip("Live postgres:16-alpine not reachable locally.")
     assert await check_database_ready() is True

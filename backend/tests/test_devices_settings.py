@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.db.models import Device, DeviceSettings
-from app.db.session import dispose_engine, get_db
+from app.db.session import check_database_ready, dispose_engine, get_db
 from app.errors import AppError, ErrorCode
 from app.main import create_app
 from app.middleware.auth import get_current_device, hash_device_token
@@ -207,8 +207,9 @@ def test_openapi_routes_registered_for_phase_1_4() -> None:
 
 
 async def test_live_devices_settings_logs_e2e() -> None:
-    if os.getenv("GITHUB_ACTIONS") != "true":
-        pytest.skip("Live PostgreSQL HTTP E2E runs in CI against postgres:16-alpine.")
+    if os.getenv("GITHUB_ACTIONS") != "true" and not await check_database_ready():
+        await dispose_engine()
+        pytest.skip("Live postgres:16-alpine not reachable locally.")
 
     app = create_app()
     bootstrap_headers = {"X-Admin-Bootstrap-Key": "test-bootstrap-key-0123456789abcdef"}
