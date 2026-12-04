@@ -161,8 +161,8 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: S3 tertutup total sebelum `yt-dlp` dan `shopee_parser` ditulis.
   - **Suggested Commit**: `feat(backend): add ssrf-safe url allowlist and redirect validator`
 
-- [ ] **Micro-Step `2.2` — `tiktok_downloader.py` (Async `yt-dlp` Wrapper & Deteksi Duplikat)**
-  - **Tujuan & File Target**: Membuat `backend/app/services/tiktok_downloader.py`, `backend/app/routers/tiktok.py` (parsial: metadata & raw fetch), dan `backend/tests/test_tiktok_downloader.py`.
+- [x] **Micro-Step `2.2` — `tiktok_downloader.py` (Async `yt-dlp` Wrapper & Deteksi Duplikat)**
+  - **Tujuan & File Target**: Menambahkan `yt-dlp==2026.11.23` ke `backend/requirements.txt`, membuat `backend/app/services/tiktok_downloader.py`, `backend/app/routers/tiktok.py` (`POST /api/v1/tiktok/fetch`), skema `TikTokFetchRequest`/`TikTokFetchResponse`, dan `backend/tests/test_tiktok_downloader.py`.
   - **Pre-Flight Collision Risk**: `yt-dlp` bisa memblokir event loop jika dijalankan sinkron, mengunduh playlist raksasa, atau memakan disk tak terbatas; IP VPS di bulan ke-3 butuh opsi `YTDLP_PROXY`.
   - **Verification Gate**: Unit test (mocked `yt-dlp` CLI + error paths) memverifikasi argumen `--allowed-extractors tiktok --no-playlist --max-filesize`, timeout, dan flag warning duplikat jika `tiktok_video_id` sudah pernah diunggah di `target_device_id` yang sama.
   - **Security & Anti-Bot Audit Gate**: S3 & S6 — validasi via `url_validator.py` sebelum spawn subprocess tanpa `shell=True`.

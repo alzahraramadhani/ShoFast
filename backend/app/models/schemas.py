@@ -126,3 +126,27 @@ class LogAckReadResponse(BaseModel):
     """Count of newly acknowledged unread logs."""
 
     acknowledged_count: int
+
+
+class TikTokFetchRequest(BaseModel):
+    """Request to fetch and process a TikTok video without watermark."""
+
+    tiktok_url: str = Field(min_length=10, max_length=500)
+    target_device_id: uuid.UUID | None = None
+
+
+class TikTokFetchResponse(BaseModel):
+    """Metadata and signed media URLs returned after TikTok fetch/processing."""
+
+    task_id: str
+    tiktok_video_id: str
+    author: str
+    title: str
+    duration_sec: int
+    size_bytes: int
+    resolution: str
+    is_duplicate_warning: bool
+    thumbnail_url: str
+    download_url: str
+    file_hash_sha256: str
+    cache_expires_at: datetime
