@@ -154,7 +154,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
 
 ### Phase 2 — Isolated Backend Media, Parser & AI Services (7 Micro-Steps)
 
-- [ ] **Micro-Step `2.1` — `url_validator.py` (Allowlist Domain & Proteksi SSRF Lintas Redirect)**
+- [x] **Micro-Step `2.1` — `url_validator.py` (Allowlist Domain & Proteksi SSRF Lintas Redirect)**
   - **Tujuan & File Target**: Membuat `backend/app/services/url_validator.py` dan `backend/tests/test_url_validator.py`.
   - **Pre-Flight Collision Risk**: DNS rebinding atau redirect berantai (`s.shopee.co.id` → `http://127.0.0.1` / `169.254.169.254` / `::1` / IP RFC1918) jika `httpx` mengikuti redirect otomatis tanpa hook pemeriksaan per hop.
   - **Verification Gate**: Adversarial `pytest` menguji `127.0.0.1`, `10.0.0.1`, `169.254.169.254`, `[::1]`, `file://`, `ftp://`, URL userinfo `https://tiktok.com@evil.com`, dan redirect ke IP internal — 100% ditolak.
