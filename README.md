@@ -6,28 +6,28 @@
 [![Release CD](https://github.com/alzahraramadhani/ShoFast/actions/workflows/release.yml/badge.svg)](https://github.com/alzahraramadhani/ShoFast/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-red.svg)](LICENSE)
 
-> **ShoFast** is a **Shopee Affiliate Video** automation system built on a *Hybrid* architecture (**Native Android Kotlin + Python FastAPI + Supabase**). It downloads TikTok videos without watermarks, scrubs media fingerprints via FFmpeg (anti-duplicate), generates unique AI captions and hashtags with Google Gemini, schedules uploads using stratified random time windows (*anti-bot*), and automatically publishes videos with **1–6 affiliate product carts** attached inside the official Shopee Android app (`com.shopee.id`).
+> **ShoFast** is a multi-device **Shopee Affiliate Video** automation system (e.g., Samsung Galaxy A53 & A54 with separate Shopee accounts) built on a *Hybrid* architecture (**Native Android Kotlin + Room Offline Cache + Python FastAPI Single API + Managed PostgreSQL 16+**). It downloads TikTok videos without watermarks, scrubs media fingerprints via zero-drift FFmpeg (anti-duplicate), generates unique AI captions and hashtags with Google Gemini, schedules uploads per device using stratified random time windows (*anti-bot*), and automatically publishes videos with **1–6 affiliate product carts** inside the official Shopee Android app (`com.shopee.id`).
 
 ---
 
 ## ✨ Key Features
 
-- **🎬 TikTok Clean HD Downloader (`yt-dlp`)** — Downloads videos from both `vt.tiktok.com` short links and `tiktok.com` URLs without watermarks in up to 1080p MP4 quality.
-- **🛡️ FFmpeg Anti-Duplicate Pipeline** — Strips all TikTok metadata/EXIF tags (`-map_metadata -1`) and applies imperceptible micro-mutations so the resulting SHA-256 hash and visual fingerprint are 100% unique to Shopee Video's deduplication engine.
-- **🤖 Smart Per-Video AI Captions (`gemini-2.5-flash`)** — Generates `[HOOK]`, persuasive review body, CTA, and `#Hashtags` that are **unique for every individual video**, even in *Batch Ingestion* mode.
-- **🎲 Anti-Bot Stratified Random Scheduler** — Users configure a daily upload quota (e.g., `5 videos/day`) and an active time window (e.g., `09:00 – 17:00 WIB`). The scheduler divides the window into balanced buckets, enforces a safe minimum cooldown (`>= 45 minutes`), and picks randomized minutes and seconds to prevent robotic posting patterns.
-- **🛒 Automated 1–6 Affiliate Cart Tagging (`AccessibilityService`)** — Searches and attaches 1 to 6 Shopee affiliate products per video inside `com.shopee.id` using humanized delays (1.8–4.2s random) and jittered tap coordinates (`±12px`).
-- **📱 Hybrid Execution Mode (`WakeLock` + 10s Overlay)** — Wakes the device screen at scheduled times, displays a 10-second interactive countdown overlay (`Snooze 5 Min` / `Cancel`), and shows a Mini Floating HUD during execution.
-- **🧹 Zero Permanent Cloud Storage & Auto-Cleanup** — Processed MP4 files are only cached temporarily on the server and downloaded to `Movies/ShoFast/` on the phone, then automatically deleted immediately after upload completion (`completed`).
+- **🎬 TikTok Clean HD Downloader (`yt-dlp`) & Local Thumbnails** — Downloads videos from `vt.tiktok.com`, `vm.tiktok.com`, and `tiktok.com` URLs without watermarks in up to 1080p MP4 quality and caches local WebP thumbnails to avoid TikTok CDN URL expiry.
+- **🛡️ FFmpeg Zero-Drift Anti-Duplicate Pipeline** — Strips all TikTok metadata/EXIF tags (`-map_metadata -1`) and applies imperceptible frame/audio micro-mutations (without A/V lip-sync drift) so the SHA-256 hash and visual fingerprint are 100% unique.
+- **🤖 Smart Per-Video AI Captions (`gemini-2.5-flash`)** — Generates `[HOOK]`, persuasive review body, CTA, and `#Hashtags` that are **unique for every individual video**, even in async *Batch Ingestion* mode (`202 Accepted`).
+- **🎲 Per-Device Anti-Bot Stratified Random Scheduler** — Isolates daily quotas (`N videos/day`) and active time windows (`09:00 – 17:00 WIB`) **per `target_device_id`** (A53 vs A54), enforcing a safe minimum cooldown (`>= 45 minutes`) with randomized minutes and seconds.
+- **🛒 Automated 1–6 Affiliate Cart Tagging (`AccessibilityService`)** — Searches and attaches 1 to 6 Shopee affiliate products per video inside `com.shopee.id` using humanized delays (1.8–4.2s random) and jittered tap coordinates (`±12px`), continuing as long as `>= 1` product attaches.
+- **📱 Daily Phone Keyguard Flow + `WakeActivity` + 10s Overlay** — Prompts unlock on PIN/fingerprint phones (`ACTION_USER_PRESENT`), displays a 10-second interactive countdown overlay (`Snooze 5 Min` / `Cancel` auto-reschedule), and shows a Mini Floating HUD with emergency `[STOP]`.
+- **🧹 Eager Staging + Just-in-Time MediaStore Publish** — Eagerly pre-downloads MP4s to *app-private staging* (`getExternalFilesDir`) + Room Offline DB (so a local PC can shut down for days without missing schedules), publishes to public `MediaStore` (`IS_PENDING = 1 -> 0`) 3 seconds before Shopee opens, and auto-deletes after `completed`.
 
 ---
 
 ## 🔒 Anti-Bot Security Principles (Strict Rules)
 
-To protect the user's Shopee Affiliate account from `af-ac-enc-dat`, `x-sap-ri` anti-bot flags, or account restrictions (`F01`/`D01`):
+To protect the user's Shopee Affiliate accounts from `af-ac-enc-dat`, `x-sap-ri` anti-bot flags, or account restrictions (`F01`/`D01`):
 1. **No Private API or Cookie Scraping**: ShoFast never intercepts WebView cookies or calls Shopee's private internal APIs.
 2. **No Commission Screen or Scraping**: ShoFast intentionally omits any Commission tracking or scraping module; real-time commission balances are checked manually inside the official Shopee app.
-3. **Human-Like Automation**: Randomized non-static schedules, natural delays, coordinate jitter, external social auto-share toggles verified `OFF`, and instant abort whenever a Captcha or login verification prompt appears.
+3. **Human-Like Automation**: Per-device randomized schedules, natural delays, coordinate jitter, external social auto-share toggles verified `OFF`, and instant abort without auto-retry whenever a Captcha or login verification prompt appears.
 
 ---
 
@@ -35,15 +35,16 @@ To protect the user's Shopee Affiliate account from `af-ac-enc-dat`, `x-sap-ri` 
 
 ```mermaid
 flowchart LR
-    A["TikTok Link"] --> B["FastAPI + yt-dlp"]
-    B --> C["FFmpeg Anti-Duplicate"]
+    A["TikTok Link + Target HP"] --> B["FastAPI + url_validator + yt-dlp"]
+    B --> C["FFmpeg Zero-Drift + Thumb WebP"]
     C --> D["Temp Server Cache"]
     E["Gemini 2.5 Flash"] --> F["Unique AI Caption"]
-    G["Stratified Random Scheduler"] --> H[("Supabase PostgreSQL + Realtime")]
+    G["Per-Device Stratified Scheduler"] --> H[("Managed PostgreSQL 16+\n(Local Docker PG Dev)")]
     F --> H
-    D -->|Pre-Download MP4| I["Android App (Movies/ShoFast)"]
-    H <-->|Queue Sync| I
-    I -->|WakeLock + 10s Overlay| J["ShoFastAccessibilityService"]
+    H <-->|REST + SSE (Device Token)| API["FastAPI Single API"]
+    D -->|Eager Pre-Download MP4| I["Android Staging + Room Cache"]
+    API <-->|Sync| I
+    I -->|Keyguard + 10s Overlay + JIT T-3s| J["ShoFastAccessibilityService"]
     J -->|Upload + Tag 1-6 Carts| K["Shopee App (com.shopee.id)"]
     J -->|Auto-Delete MP4| I
 ```
@@ -52,10 +53,10 @@ flowchart LR
 
 | Layer | Technology |
 |---|---|
-| **Mobile App & Executor** | Native Android **Kotlin**, **Jetpack Compose** (Material 3), Hilt, Coroutines, `supabase-kt`, Ktor, WorkManager, AlarmManager, MediaStore, `AccessibilityService`, `SYSTEM_ALERT_WINDOW` |
-| **Backend Server** | **Python 3.11+**, **FastAPI**, `yt-dlp`, **FFmpeg**, **Google Gemini API (`gemini-2.5-flash`)**, Docker |
-| **Database & Realtime** | **Supabase** (PostgreSQL, Single-User/Internal Auth, Realtime WebSockets) |
-| **CI/CD & DevOps** | **GitHub Actions** (Repo Guard, Ruff, Pytest, Docker Buildx, Gradle Lint/Unit Test/APK Artifact, GHCR Release) |
+| **Mobile App & Executor** | Native Android **Kotlin**, **Jetpack Compose** (Material 3), Hilt, Coroutines, **Ktor Client (REST + SSE)**, **Room SQLite Offline Cache**, **Media3 ExoPlayer**, **Android Keystore/Tink**, WorkManager, AlarmManager, MediaStore, `AccessibilityService`, `SYSTEM_ALERT_WINDOW` |
+| **Backend Single API** | **Python 3.11+**, **FastAPI**, **SQLAlchemy 2.0 (async)**, **Alembic**, `yt-dlp`, **FFmpeg**, **Google Gemini API (`gemini-2.5-flash`)**, Docker |
+| **Database** | **Managed PostgreSQL 16+** (Neon/Railway in prod with `sslmode=require`, `pool_pre_ping=True`, `pool_recycle=300`; `postgres:16-alpine` Docker in dev/CI) |
+| **CI/CD & DevOps** | **GitHub Actions** (Repo Guard with content secret scan, Ruff, Pytest + Postgres 16, Alembic check, Docker Buildx, Gradle Lint/Unit Test/APK Artifact, GHCR Release) |
 
 ---
 
@@ -65,10 +66,10 @@ All Android screens follow the visual design references located in [`Docs/Design
 
 | Screen | Functional Overview | Design Reference |
 |---|---|---|
-| **Home** | Accessibility Service status, Next Scheduled Post, Quick Actions, & Recent Activity | [`Home Page.svg`](Docs/Design%20Figma/Home%20Page.svg) |
-| **Content Studio** | Single-post creation: Clean HD TikTok fetch, AI Caption, Multi-Product Tagger (1–6), & Immediate Post toggle | [`Studio Page.svg`](Docs/Design%20Figma/Studio%20Page.svg) |
-| **Batch Ingestion** | Multi-line input (`TikTok Link \| Product 1, Product 2`), per-video unique AI captions, & **Random Time Window Scheduler** | [`Batch Page.svg`](Docs/Design%20Figma/Batch%20Page.svg) |
-| **Queue Manager** | Status filter tabs (`Scheduled`, `Processing`, `Completed`, `Failed`), auto/manual retry, & quick actions | [`Antrean Page.svg`](Docs/Design%20Figma/Antrean%20Page.svg) |
+| **Home** | Accessibility Service & 5-Permission OneUI checker, Next Scheduled Post (`Video #N`), Quick Actions, & Recent Activity | [`Home Page.svg`](Docs/Design%20Figma/Home%20Page.svg) |
+| **Content Studio** | Single-post creation: Target HP selector, Clean HD TikTok fetch, Media3 Preview, AI Caption, Multi-Product Tagger (1–6), & Immediate Post toggle | [`Studio Page.svg`](Docs/Design%20Figma/Studio%20Page.svg) |
+| **Batch Ingestion** | Target HP selector, multi-line input (`TikTok Link \| Product 1, Product 2`), per-video unique AI captions (`202 Accepted` async), & **Random Time Window Scheduler** | [`Batch Page.svg`](Docs/Design%20Figma/Batch%20Page.svg) |
+| **Queue Manager** | Device filter (`HP Ini` / `Semua HP`), status filter tabs (`Terjadwal`, `Diproses`, `Berhasil`, `Gagal`), auto/manual retry, reschedule, & quick actions | [`Antrean Page.svg`](Docs/Design%20Figma/Antrean%20Page.svg) |
 
 ---
 
@@ -81,10 +82,10 @@ ShoFast/
 │   │   ├── bug_report.yml
 │   │   └── feature_request.yml
 │   ├── workflows/
-│   │   ├── repo-guard.yml          # Secret leak scan, YAML check & Conventional Commits enforcement
-│   │   ├── backend-ci.yml          # Ruff lint, Pytest & Docker build verification
+│   │   ├── repo-guard.yml          # Filename & content secret scan, YAML/OpenAPI check & Conventional Commits
+│   │   ├── backend-ci.yml          # Ruff lint, Alembic migration & Pytest against postgres:16-alpine, Docker build
 │   │   ├── android-ci.yml          # Gradle lint, unit tests & Debug APK artifact
-│   │   └── release.yml             # Publish Docker image to GHCR & GitHub Release APK
+│   │   └── release.yml             # Publish SemVer Docker image to GHCR & GitHub Release APK
 │   ├── CODEOWNERS
 │   └── PULL_REQUEST_TEMPLATE.md
 ├── Docs/
@@ -96,11 +97,14 @@ ShoFast/
 │   ├── 05_ANDROID_ACCESSIBILITY_ENGINE.md
 │   ├── 06_UI_UX_DESIGN_SYSTEM.md
 │   ├── 07_DEVELOPMENT_ROADMAP.md
-│   └── 08_FIGMA_VS_FINAL_SPEC_DIFF.md
-├── backend/                        # Python FastAPI + Docker (Phase 1–2)
-├── android/                        # Kotlin + Jetpack Compose App (Phase 3–6)
-├── AGENTS.md                       # AI coding agent instructions, anti-bot & auto-push rules
-├── CONTRIBUTING.md                 # GitHub Flow & Conventional Commits guide
+│   ├── 08_FIGMA_VS_FINAL_SPEC_DIFF.md
+│   ├── 09_IMPLEMENTATION_WORKFLOW.md
+│   └── openapi.yaml                # Official OpenAPI 3.1.0 REST + SSE + Offline Sync contract
+├── backend/                        # Python FastAPI Single API + Docker + Alembic (Phase 1–3)
+├── android/                        # Kotlin + Jetpack Compose App (Phase 4–7)
+├── deploy/                         # Production Linux VPS configs (Caddy HTTPS, pg_dump backup) (Phase 8)
+├── AGENTS.md                       # AI coding agent instructions, anti-bot & mandatory Git auto-push rules
+├── CONTRIBUTING.md                 # GitHub Flow, Conventional Commits & local Windows toolchain guide
 ├── LICENSE                         # MIT License
 ├── .gitattributes
 ├── .gitignore
@@ -111,27 +115,24 @@ ShoFast/
 
 ## 🚀 Quick Start
 
-### 1. Supabase Database Setup
-1. Create a new project in [Supabase](https://supabase.com).
-2. Open the **SQL Editor** and execute the complete DDL script from [`Docs/03_DATABASE_SCHEMA.md`](Docs/03_DATABASE_SCHEMA.md).
-3. Save your `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`.
-
-### 2. Run the FastAPI Backend (Local PC or VPS via Docker)
+### 1. Run the FastAPI Backend & Database (Local Windows PC or VPS via Docker)
 ```bash
 git clone https://github.com/alzahraramadhani/ShoFast.git
 cd ShoFast/backend
 cp .env.example .env
-# Fill in API_SECRET_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and GEMINI_API_KEY
+# Configure DATABASE_URL (Managed PostgreSQL or local postgres:16-alpine), ADMIN_BOOTSTRAP_KEY, MEDIA_SIGNING_SECRET, and GEMINI_API_KEY
 docker compose up --build -d
 ```
 The server listens on port `8000` (interactive Swagger docs available at `http://localhost:8000/docs`).
 
-### 3. Build the Android App
-```bash
-cd ShoFast/android
-./gradlew assembleDebug
+### 2. Build the Android App (Windows JBR 17)
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+cd ShoFast\android
+.\gradlew assembleDebug
 ```
-Install the generated APK on your target Android device and grant permissions for **Accessibility Service**, **Display over other apps (Overlay)**, **Exact Alarms**, and **Ignore Battery Optimizations**.
+Install the APK on Samsung A53 / A54, pair with your Server URL & 256-bit Device Token in Server Settings, and complete the **5-Permission + Samsung OneUI** checklist (`Allow Restricted Settings`, `Accessibility`, `Overlay`, `Exact Alarm`, `Battery Unrestricted`, `POST_NOTIFICATIONS`).
 
 ---
 
@@ -141,25 +142,27 @@ This repository follows **GitHub Flow** and **Conventional Commits** (`<type>(<s
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
-| `repo-guard.yml` | Every `push` & `pull_request` | Blocks tracked secrets/media (`.env`, `.jks`, `.mp4`, `.csv`), validates workflow YAML, and enforces *Conventional Commits*. |
-| `backend-ci.yml` | Changes in `backend/**` | Runs `ruff check`, `pytest`, and verifies the backend `Dockerfile` build. |
+| `repo-guard.yml` | Every `push` & `pull_request` | Blocks forbidden files & scans file contents for leaked secrets, validates workflow YAML & OpenAPI 3.1.0, and enforces *Conventional Commits*. |
+| `backend-ci.yml` | Changes in `backend/**` | Runs `ruff check`, Alembic migrations + `pytest` against `postgres:16-alpine`, and verifies the backend `Dockerfile` build. |
 | `android-ci.yml` | Changes in `android/**` | Runs `lintDebug`, `testDebugUnitTest`, `assembleDebug`, and uploads the Debug APK artifact. |
-| `release.yml` | SemVer tags `v*.*.*` | Pushes the backend container image to `ghcr.io/alzahraramadhani/shofast-backend` and publishes a GitHub Release with the APK. |
+| `release.yml` | SemVer tags `v*.*.*` / `workflow_dispatch` | Pushes the SemVer backend container image to `ghcr.io/alzahraramadhani/shofast-backend` and publishes a GitHub Release with the APK. |
 
 ---
 
 ## 📚 Documentation Index
 
 - [`AGENTS.md`](AGENTS.md) — Core AI coding agent guide, anti-bot safeguards & mandatory Git auto-push rules
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — Branching model, Conventional Commits & release tagging
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — Branching model, Conventional Commits, local toolchain setup & release tagging
 - [`Docs/01_PRD_AND_FEATURES.md`](Docs/01_PRD_AND_FEATURES.md) — Product requirements & 4-screen feature specs
 - [`Docs/02_SYSTEM_ARCHITECTURE.md`](Docs/02_SYSTEM_ARCHITECTURE.md) — Hybrid architecture & video storage lifecycle
-- [`Docs/03_DATABASE_SCHEMA.md`](Docs/03_DATABASE_SCHEMA.md) — Database schema & Supabase PostgreSQL DDL
-- [`Docs/04_BACKEND_API_SPEC.md`](Docs/04_BACKEND_API_SPEC.md) — FastAPI REST endpoints, FFmpeg pipeline & Stratified Random Scheduler
-- [`Docs/05_ANDROID_ACCESSIBILITY_ENGINE.md`](Docs/05_ANDROID_ACCESSIBILITY_ENGINE.md) — Android Accessibility Service state machine & Humanizer engine
-- [`Docs/06_UI_UX_DESIGN_SYSTEM.md`](Docs/06_UI_UX_DESIGN_SYSTEM.md) — Design tokens & Jetpack Compose UI mapping
-- [`Docs/07_DEVELOPMENT_ROADMAP.md`](Docs/07_DEVELOPMENT_ROADMAP.md) — Monorepo layout & phased implementation roadmap
+- [`Docs/03_DATABASE_SCHEMA.md`](Docs/03_DATABASE_SCHEMA.md) — PostgreSQL 16+ schema & Alembic migrations spec
+- [`Docs/04_BACKEND_API_SPEC.md`](Docs/04_BACKEND_API_SPEC.md) — FastAPI REST/SSE contract, FFmpeg pipeline & Stratified Random Scheduler
+- [`Docs/openapi.yaml`](Docs/openapi.yaml) — Official machine-readable OpenAPI 3.1.0 contract
+- [`Docs/05_ANDROID_ACCESSIBILITY_ENGINE.md`](Docs/05_ANDROID_ACCESSIBILITY_ENGINE.md) — Android Accessibility Service state machine, Keyguard flow & Humanizer engine
+- [`Docs/06_UI_UX_DESIGN_SYSTEM.md`](Docs/06_UI_UX_DESIGN_SYSTEM.md) — Exact Figma `.svg` design tokens & Jetpack Compose UI mapping
+- [`Docs/07_DEVELOPMENT_ROADMAP.md`](Docs/07_DEVELOPMENT_ROADMAP.md) — Monorepo layout & 9-phase macro roadmap
 - [`Docs/08_FIGMA_VS_FINAL_SPEC_DIFF.md`](Docs/08_FIGMA_VS_FINAL_SPEC_DIFF.md) — Summary of differences between initial Figma designs and final specs
+- [`Docs/09_IMPLEMENTATION_WORKFLOW.md`](Docs/09_IMPLEMENTATION_WORKFLOW.md) — Master 40-micro-step implementation workflow & 5-Gate security/collision protocol
 
 ---
 

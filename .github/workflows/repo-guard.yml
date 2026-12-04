@@ -69,19 +69,71 @@ jobs:
           print(f"Scanned {len(tracked)} tracked files: no forbidden files found.")
           EOF
 
-      - name: Validate GitHub Actions workflow YAML syntax
+      - name: Scan tracked file contents for leaked secrets
+        run: |
+          python3 - <<'EOF'
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          binary_exts = {
+              ".png", ".jpg", ".jpeg", ".webp", ".ico", ".svg",
+              ".ttf", ".otf", ".woff", ".woff2", ".pdf", ".zip", ".jar",
+          }
+          secret_rules = [
+              ("google_api_key", re.compile(r"\bAIzaSy[0-9A-Za-z_-]{33}\b")),
+              ("jwt_token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
+              ("private_key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")),
+              ("remote_postgres_uri", re.compile(r"postgres(?:ql)?(?:\+[a-z0-9_]+)?://[^:\s/]+:[^@\s/]+@(?!(?:localhost|127\.0\.0\.1|postgres)(?::\d+)?/)[^\s\"']+")),
+              ("github_pat", re.compile(r"\b(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})\b")),
+              ("openai_or_groq_key", re.compile(r"\b(?:sk-[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,})\b")),
+          ]
+
+          findings = []
+          for rel in tracked:
+              p = pathlib.Path(rel)
+              if not p.is_file() or p.suffix.lower() in binary_exts:
+                  continue
+              text = p.read_text(encoding="utf-8", errors="ignore")
+              for line_no, line in enumerate(text.splitlines(), start=1):
+                  for rule_name, regex in secret_rules:
+                      if regex.search(line):
+                          findings.append((rel, line_no, rule_name))
+
+          if findings:
+              print("ERROR: Potential secret(s) detected in tracked file contents:")
+              for rel, line_no, rule_name in findings:
+                  print(f"  - {rel}:{line_no} [{rule_name}]")
+              sys.exit(1)
+
+          print(f"Scanned contents of {len(tracked)} tracked files: no leaked secrets detected.")
+          EOF
+
+      - name: Validate Workflow YAML & OpenAPI Syntax
         run: |
           if ! python3 -c "import yaml" 2>/dev/null; then
             python3 -m pip install --quiet pyyaml
           fi
           python3 - <<'EOF'
           import glob
+          import os
+          import sys
           import yaml
 
           for path in sorted(glob.glob(".github/**/*.yml", recursive=True)):
               with open(path, "r", encoding="utf-8") as f:
                   yaml.safe_load(f)
               print(f"Valid YAML: {path}")
+
+          if os.path.isfile("Docs/openapi.yaml"):
+              with open("Docs/openapi.yaml", "r", encoding="utf-8") as f:
+                  doc = yaml.safe_load(f)
+              if not isinstance(doc, dict) or doc.get("openapi") != "3.1.0" or "paths" not in doc:
+                  print("ERROR: Docs/openapi.yaml must be a valid OpenAPI 3.1.0 document with paths.")
+                  sys.exit(1)
+              print("Valid OpenAPI 3.1.0 YAML: Docs/openapi.yaml")
           EOF
 
   conventional-commits:

@@ -34,6 +34,26 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Resolve & validate release version
+        if: steps.check_docker.outputs.exists == 'true'
+        id: release_meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW_TAG="${{ github.event.inputs.tag_name }}"
+          else
+            RAW_TAG="${GITHUB_REF_NAME}"
+          fi
+          if [[ ! "$RAW_TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "ERROR: Invalid SemVer tag '$RAW_TAG'. Expected format vX.Y.Z"
+            exit 1
+          fi
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+          echo "tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${MAJOR}.${MINOR}.${PATCH}" >> "$GITHUB_OUTPUT"
+          echo "major_minor=${MAJOR}.${MINOR}" >> "$GITHUB_OUTPUT"
+
       - name: Set lowercase repository owner for GHCR
         if: steps.check_docker.outputs.exists == 'true'
         id: repo_meta
@@ -54,8 +74,8 @@ jobs:
         with:
           images: ghcr.io/${{ steps.repo_meta.outputs.owner_lc }}/shofast-backend
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ steps.release_meta.outputs.version }}
+            type=raw,value=${{ steps.release_meta.outputs.major_minor }}
             type=raw,value=latest
 
       - name: Build and push Backend Docker image
@@ -96,6 +116,7 @@ jobs:
         if: steps.check_android.outputs.exists == 'true'
         uses: gradle/actions/setup-gradle@v4
 
+      # TODO (Micro-Step 8.3): switch to signed assembleRelease once Android keystore GitHub Secrets are configured.
       - name: Build Debug APK
         if: steps.check_android.outputs.exists == 'true'
         working-directory: android
@@ -130,10 +151,15 @@ jobs:
         run: |
           mkdir -p ./release-assets
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "name=${{ github.event.inputs.tag_name }}" >> "$GITHUB_OUTPUT"
+            RAW_TAG="${{ github.event.inputs.tag_name }}"
           else
-            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            RAW_TAG="${GITHUB_REF_NAME}"
           fi
+          if [[ ! "$RAW_TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "ERROR: Invalid SemVer tag '$RAW_TAG'. Expected format vX.Y.Z"
+            exit 1
+          fi
+          echo "name=$RAW_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

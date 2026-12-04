@@ -25,6 +25,20 @@ jobs:
   lint-and-test:
     name: Python Lint (Ruff) & Unit Tests (Pytest)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: shofast
+          POSTGRES_PASSWORD: shofast_ci_password
+          POSTGRES_DB: shofast_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -54,22 +68,40 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install ruff pytest pytest-asyncio httpx
+          pip install "ruff>=0.6,<1.0" "pytest>=8.0,<9.0" "pytest-asyncio>=0.24,<1.0" "httpx>=0.27,<1.0"
 
       - name: Run Ruff linter
         if: steps.check_backend.outputs.exists == 'true'
         working-directory: backend
         run: ruff check app tests || ruff check .
 
+      - name: Run Alembic migrations check
+        if: steps.check_backend.outputs.exists == 'true'
+        working-directory: backend
+        env:
+          APP_ENV: test
+          DATABASE_URL: postgresql+asyncpg://shofast:shofast_ci_password@localhost:5432/shofast_test
+        run: |
+          if [ -f "alembic.ini" ]; then
+            alembic upgrade head
+            alembic downgrade base
+            alembic upgrade head
+          else
+            echo "No alembic.ini yet; skipping migration check."
+          fi
+
       - name: Run Pytest suite
         if: steps.check_backend.outputs.exists == 'true'
         working-directory: backend
         env:
           APP_ENV: test
-          API_SECRET_KEY: ci-test-secret-key
-          SUPABASE_URL: https://example.supabase.co
-          SUPABASE_SERVICE_ROLE_KEY: ci-dummy-key
+          DATABASE_URL: postgresql+asyncpg://shofast:shofast_ci_password@localhost:5432/shofast_test
+          DB_POOL_PRE_PING: "true"
+          DB_POOL_RECYCLE: "300"
+          ADMIN_BOOTSTRAP_KEY: ci-test-bootstrap-key-0123456789abcdef
+          MEDIA_SIGNING_SECRET: ci-test-signing-secret-0123456789abcdef
           GEMINI_API_KEY: ci-dummy-gemini-key
+          TEMP_VIDEO_DIR: /tmp/shofast_ci_cache
         run: |
           if [ -d "tests" ]; then
             pytest -v --tb=short
