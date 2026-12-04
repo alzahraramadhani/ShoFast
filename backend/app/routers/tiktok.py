@@ -14,10 +14,10 @@ from app.middleware.auth import get_current_device
 from app.middleware.security import rate_limit
 from app.models.schemas import TikTokFetchRequest, TikTokFetchResponse
 from app.routers.settings import resolve_target_device
+from app.services.ffmpeg_processor import process_anti_duplicate
 from app.services.media_signer import build_signed_media_url
 from app.services.tiktok_downloader import (
     check_duplicate_tiktok_video,
-    compute_file_sha256,
     download_tiktok_video,
 )
 
@@ -25,10 +25,15 @@ router = APIRouter(prefix="/api/v1/tiktok", tags=["Media"])
 
 
 async def _finalize_media_artifact(raw_path: Path, final_mp4_path: Path) -> tuple[Path, str]:
-    """Promote downloaded raw MP4 to final cache path (swapped to FFmpeg in Micro-Step 2.3)."""
-    final_mp4_path.parent.mkdir(parents=True, exist_ok=True)
-    raw_path.replace(final_mp4_path)
-    return final_mp4_path, compute_file_sha256(final_mp4_path)
+    """Run FFmpeg zero-drift anti-duplicate pipeline and clean up raw temp file."""
+    try:
+        processed = await process_anti_duplicate(
+            input_path=raw_path,
+            output_path=final_mp4_path,
+        )
+        return processed.output_path, processed.file_hash_sha256
+    finally:
+        raw_path.unlink(missing_ok=True)
 
 
 @router.post(

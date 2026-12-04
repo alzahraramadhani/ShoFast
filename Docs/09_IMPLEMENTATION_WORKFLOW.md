@@ -168,8 +168,8 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: S3 & S6 — validasi via `url_validator.py` sebelum spawn subprocess tanpa `shell=True`.
   - **Suggested Commit**: `feat(tiktok): add async yt-dlp downloader with duplicate check`
 
-- [ ] **Micro-Step `2.3` — `ffmpeg_processor.py` (Anti-Duplikat Zero-Drift + Concurrency Guard)**
-  - **Tujuan & File Target**: Membuat `backend/app/services/ffmpeg_processor.py` dan `backend/tests/test_ffmpeg_processor.py`.
+- [x] **Micro-Step `2.3` — `ffmpeg_processor.py` (Anti-Duplikat Zero-Drift + Concurrency Guard)**
+  - **Tujuan & File Target**: Membuat `backend/app/services/ffmpeg_processor.py`, mengintegrasikannya ke `backend/app/routers/tiktok.py`, dan menambahkan unit + live synthetic-video tests di `backend/tests/test_ffmpeg_processor.py`.
   - **Pre-Flight Collision Risk**: Desinkronisasi A/V akibat `atempo`, crash saat video tanpa stream audio (`-map 0:a:0?`), warna pudar pada video HDR 10-bit, serta OOM jika >1–2 proses FFmpeg jalan serentak.
   - **Verification Gate**: `pytest` menghasilkan MP4 sintetis lewat `ffmpeg`, menjalankan `process_anti_duplicate`, lalu memverifikasi via `ffprobe`: metadata TikTok/komentar hilang, hash SHA-256 berubah setiap kali dijalankan, durasi audio & video identik (zero drift), video tanpa audio tetap sukses, dan timeout/semaphore bekerja.
   - **Security & Anti-Bot Audit Gate**: Subprocess wajib `asyncio.create_subprocess_exec` (tanpa shell), validasi path input/output, dan batas durasi/ukuran video.

@@ -287,10 +287,16 @@ async def test_tiktok_fetch_endpoint_returns_signed_urls_and_duplicate_flag(
             file_hash_sha256=digest,
         )
 
+    async def _fake_finalize(raw_path: Path, final_mp4_path: Path) -> tuple[Path, str]:
+        final_mp4_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_path.replace(final_mp4_path)
+        return final_mp4_path, digest
+
     async def _fake_dup(*_args, **_kwargs) -> bool:
         return True
 
     monkeypatch.setattr(tiktok_router, "download_tiktok_video", _fake_download)
+    monkeypatch.setattr(tiktok_router, "_finalize_media_artifact", _fake_finalize)
     monkeypatch.setattr(tiktok_router, "check_duplicate_tiktok_video", _fake_dup)
 
     app = create_app()
