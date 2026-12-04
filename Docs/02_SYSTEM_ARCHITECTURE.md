@@ -1,6 +1,6 @@
 # 02 — Arsitektur Sistem Hybrid & Siklus Hidup Data (ShoFast)
 
-Dokumen ini menjelaskan arsitektur teknis **Hybrid** yang menghubungkan Aplikasi Android Native (Kotlin), Backend Pemrosesan Media & AI (Python FastAPI), dan Database Real-Time (Supabase).
+Dokumen ini menjelaskan arsitektur teknis **Hybrid** yang menghubungkan Aplikasi Android Native (Kotlin + Room Offline Cache), Backend Single API Pemrosesan Media & AI (Python FastAPI), dan Database **Managed PostgreSQL 16+**.
 
 ---
 
@@ -8,46 +8,45 @@ Dokumen ini menjelaskan arsitektur teknis **Hybrid** yang menghubungkan Aplikasi
 
 ```mermaid
 flowchart TB
-    subgraph ANDROID["HP Android Pengguna (Kotlin + Jetpack Compose)"]
-        UI["UI Layer (Home, Studio, Batch, Antrean)"]
+    subgraph ANDROID["HP Android Samsung A53 & A54 (Kotlin + Compose)"]
+        UI["UI Layer (Home, Studio, Batch, Antrean + Target HP)"]
         VM["ViewModels + Repository"]
-        WORK["AlarmManager + WorkManager (Pre-Downloader & Trigger)"]
-        OVERLAY["Floating Overlay (10s Countdown & HUD Monitor)"]
-        ACC["ShoFastAccessibilityService (State Machine UI Automator)"]
-        MEDIA["Local Storage (Movies/ShoFast/*.mp4) + MediaScanner"]
-        SHOPEE["Aplikasi Resmi Shopee (com.shopee.id)"]
+        ROOM["Room SQLite Offline Cache + Local Random Rescheduler"]
+        WORK["AlarmManager + WorkManager (Eager Pre-Download & Trigger)"]
+        STAGING["App-Private Staging (getExternalFilesDir) + JIT MediaStore (T-3s)"]
+        KEYGUARD["Keyguard Unlock Flow (ACTION_USER_PRESENT) + Floating Overlay"]
+        ACC["ShoFastAccessibilityService (State Machine 1-7 + Humanizer)"]
+        SHOPEE["Aplikasi Resmi Shopee (com.shopee.id - Bahasa Indonesia)"]
     end
 
-    subgraph SUPABASE["Supabase Cloud (BaaS)"]
-        AUTH["Supabase Auth (Single-User / Internal)"]
-        DB["PostgreSQL (queue_items, products, logs, settings)"]
-        RT["Supabase Realtime (WebSocket Sync)"]
-    end
-
-    subgraph BACKEND["Backend Server (Python FastAPI + Docker)"]
-        API["FastAPI REST API"]
-        YTDLP["yt-dlp (TikTok No-Watermark Extractor)"]
-        FFMPEG["FFmpeg (Metadata Strip & Anti-Duplicate Filter)"]
-        PARSER["Shopee Link Resolver (Safe Redirect & OG Parser)"]
+    subgraph BACKEND["Backend Single API (Python FastAPI + Docker: PC Lokal -> VPS 24/7)"]
+        API["FastAPI REST API + SSE Stream (/api/v1/events/stream)"]
+        AUTH["Device Token SHA-256 Auth + Signed Media URLs"]
+        VALIDATOR["url_validator.py (Allowlist + Anti-SSRF Redirect Guard)"]
+        YTDLP["yt-dlp (TikTok No-Watermark + Local WebP Thumbnail)"]
+        FFMPEG["FFmpeg (Metadata Strip, Zero-Drift Anti-Duplicate, Semaphore)"]
+        PARSER["Shopee Link Resolver (SSRF-Safe Redirect & Slug Fallback)"]
         GEMINI["Google Gemini API (gemini-2.5-flash) / Modular LLM"]
-        SCHED["Stratified Random Window Scheduler"]
-        TEMP["Temp Video Cache (/tmp/shofast_cache)"]
+        SCHED["Per-Device Stratified Random Scheduler + Async Batch Worker"]
+        TEMP["Temp Video & Thumb Cache (/tmp/shofast_cache)"]
     end
 
-    UI --> VM
-    VM -->|REST Calls| API
-    VM <-->|CRUD & Realtime| DB
-    RT --> VM
-    WORK -->|Download MP4| API
-    WORK -->|Save & Scan| MEDIA
-    WORK -->|WakeLock + Trigger| OVERLAY
-    OVERLAY -->|Start| ACC
-    ACC -->|Humanized Click & Type| SHOPEE
-    ACC -->|Read Latest Video| MEDIA
-    ACC -->|Update Status & Delete MP4| DB
+    DB[("Managed PostgreSQL 16+\n(Neon/Railway Prod; postgres:16-alpine Dev/CI)")]
 
-    API --> YTDLP --> FFMPEG --> TEMP
-    API --> PARSER
+    UI <--> VM
+    VM <--> ROOM
+    ROOM <-->|REST + SSE (Bearer Token)| API
+    API --> AUTH --> DB
+    WORK -->|Eager Pre-Download MP4 + Thumb| API
+    WORK -->|Save to Staging| STAGING
+    WORK -->|Alarm + Check Keyguard| KEYGUARD
+    KEYGUARD -->|Publish T-3s & Start| ACC
+    STAGING --> ACC
+    ACC -->|Humanized Click & Type| SHOPEE
+    ACC -->|Update Status & Delete Staging+MediaStore| ROOM
+
+    API --> VALIDATOR --> YTDLP --> FFMPEG --> TEMP
+    VALIDATOR --> PARSER
     API --> GEMINI
     API --> SCHED --> DB
 ```
@@ -56,76 +55,84 @@ flowchart TB
 
 ## 2. Pembagian Tanggung Jawab Komponen
 
-### 2.1. Backend Server (`Python FastAPI`)
-Berjalan sebagai container Docker (bisa di PC Windows lokal via Wi-Fi/Tailscale maupun di VPS Cloud Linux 24 jam):
-- **Ekstraksi TikTok Tanpa Watermark**: Menggunakan `yt-dlp` untuk mengambil video kualitas tertinggi (1080p MP4 tanpa watermark TikTok) beserta metadata (author, judul, durasi).
-- **Pipeline Anti-Duplikat FFmpeg**: Menghapus seluruh jejak EXIF/XMP/metadata TikTok dan memodifikasi sidik jari digital (*file hash* & *frame signature*) secara tidak kasat mata agar Shopee Video menganggap video 100% original.
-- **Resolusi Link Produk Shopee Secara Aman**: Mengikuti redirect HTTP shortlink (`s.shopee.co.id`, `shp.ee`) dan membaca tag publik OpenGraph / struktur URL (`shop_id`, `item_id`, nama produk dari slug/title) tanpa mengakses private endpoint berproteksi anti-bot.
-- **Generator AI Caption & Hashtag Unik**: Menggunakan `gemini-2.5-flash` (dengan arsitektur abstrak agar bisa beralih ke OpenAI/Groq lewat `.env`) untuk membuat hook, deskripsi singkat, CTA, dan hashtag yang unik pada setiap video.
-- **Algoritma Penjadwalan Acak Anti-Bot**: Menghitung slot waktu acak terstratifikasi dalam rentang jam pilihan user (misal `09:00–17:00 WIB`).
+### 2.1. Backend Server (`Python FastAPI` — Single API)
+Berjalan sebagai container Docker (tahap awal bulan 1–3 di **PC Windows lokal** via Wi-Fi/Tailscale, lalu pindah ke **VPS Linux 24/7** di bulan ke-3):
+- **Keamanan & Autentikasi Single-API**: Menggantikan akses DB langsung dari klien; memverifikasi setiap perangkat (A53/A54) memakai **256-bit Device Token** (hanya hash SHA-256 disimpan di DB, diverifikasi dengan `hmac.compare_digest`) serta menerbitkan HMAC signed URL singkat untuk ExoPlayer/Coil.
+- **Validasi URL Anti-SSRF (`url_validator.py`)**: Mengunci domain allowlist (`tiktok.com`, `vt.tiktok.com`, `vm.tiktok.com`, `shopee.co.id`, `s.shopee.co.id`, `shp.ee`) dan memblokir IP private/loopback/link-local (`169.254.169.254`) di setiap redirect hop.
+- **Ekstraksi TikTok Tanpa Watermark & Thumbnail Lokal**: Menggunakan `yt-dlp` secara async (`--allowed-extractors tiktok --no-playlist --max-filesize`) untuk mengambil video bersih 1080p MP4 serta mengekstrak **thumbnail WebP/JPEG lokal (~25 KB)** agar preview di HP tidak pernah rusak akibat expiry URL CDN TikTok (1–6 jam).
+- **Pipeline Anti-Duplikat FFmpeg (Zero-Drift)**: Menghapus seluruh EXIF/XMP/metadata (`-map_metadata -1`), memodifikasi sidik jari visual/audio tanpa mengubah kecepatan/durasi (`zero-drift audio EQ/volume jitter`), dibatasi oleh `MAX_CONCURRENT_FFMPEG` semaphore dan timeout keras agar bebas OOM.
+- **Resolusi Link Produk Shopee Secara Aman**: Mengikuti redirect HTTP secara aman dan mengekstrak `shop_id`, `item_id`, serta nama produk dari HTML OpenGraph atau fallback slug URL tanpa mengakses private endpoint berproteksi anti-bot.
+- **Generator AI Caption & Hashtag Unik**: Menggunakan `gemini-2.5-flash` dengan `response_schema` JSON ketat dan sanitasi input terhadap *prompt injection*.
+- **Algoritma Penjadwalan Acak Anti-Bot & Crash-Recoverable Batch**: Menghitung slot waktu acak terstratifikasi **per `target_device_id`** dan memproses batch masal secara asinkron (`202 Accepted`) dengan state per baris tersimpan di tabel `batch_job_items`.
 
-### 2.2. Supabase (Database & State Synchronization)
-- Menyimpan state antrean (`queue_items`), produk tertaut (`queue_item_products`), pengaturan jadwal (`app_settings`), dan riwayat log (`automation_logs`).
-- Memanfaatkan **Supabase Realtime** agar setiap perubahan status dari backend maupun eksekutor di HP langsung tercermin di layar Antrean dan Home Page tanpa perlu refresh manual.
-- Menggunakan autentikasi simpel untuk penggunaan internal (email/password tunggal pada Supabase Auth + shared `X-API-Key` untuk komunikasi HP ke FastAPI).
+### 2.2. Managed PostgreSQL 16+ & Sinkronisasi (Tanpa Supabase BaaS)
+Menggantikan Supabase BaaS untuk mencegah *split-brain* 2 API, menghilangkan celah RLS publik, dan menjaga portabilitas jangka panjang (0 vendor lock-in):
+- **Database Standar Industri**: Skema relasional 8 tabel dikelola melalui **SQLAlchemy 2.0 (async) + Alembic migrations**. Di produksi memakai **Managed PostgreSQL 16+** (seperti Neon atau Railway dengan `sslmode=require`, `pool_pre_ping=True`, `pool_recycle=300` agar tahan *cold start* scale-to-zero); di pengembangan lokal & CI memakai container `postgres:16-alpine`.
+- **Sinkronisasi Real-Time & Offline-First**: Perubahan status dari FastAPI didorong ke Android lewat **Server-Sent Events (SSE)** (`/api/v1/events/stream`). Di HP, **Android Room (SQLite)** menyimpan salinan lokal antrean, produk, pengaturan perangkat, dan pending logs agar HP **tetap dapat mengeksekusi jadwal 3–5 hari penuh walau PC Windows lokal dimatikan**, lalu menyinkronkan hasilnya saat FastAPI kembali online.
+- **Atomic Multi-Device Isolation**: Klaim antrean memakai `SELECT ... FOR UPDATE SKIP LOCKED` terfilter `target_device_id`, sehingga Samsung A53 dan A54 dengan 2 akun Shopee berbeda tidak pernah bertabrakan.
 
 ### 2.3. Aplikasi Android (`Kotlin + Jetpack Compose`)
-- **UI & Manajemen Antrean**: Implementasi 1:1 terhadap 4 desain Figma (`.svg`).
-- **Background Pre-Downloader (`WorkManager`)**: Mengunduh file MP4 hasil FFmpeg dari FastAPI ke direktori publik HP (`Movies/ShoFast/`) dan membersihkan cache setelah upload sukses.
-- **Exact Scheduler (`AlarmManager`)**: Membangunkan HP tepat pada menit & detik acak yang ditentukan, menyalakan layar via `WakeLock`, dan menampilkan Countdown Overlay 10 detik.
-- **Accessibility Engine (`ShoFastAccessibilityService`)**: Mengendalikan UI aplikasi Shopee (`com.shopee.id`) secara terstruktur untuk memilih video terbaru dari galeri, menempelkan caption, mencari & mencentang 1–6 produk affiliate, mematikan auto-share medsos, dan menekan tombol Posting.
+- **UI & Manajemen Antrean**: Implementasi 1:1 terhadap 4 desain Figma (`.svg`) dengan kode hex warna terverifikasi dari file `.svg` asli, ditambah chip pemilih target HP (`A53`/`A54`) serta dialog Pairing Server & 5-Permission OneUI Checker.
+- **Eager Pre-Downloader (`WorkManager`)**: Segera setelah antrean dibuat saat PC menyala, HP target langsung mengunduh MP4 (dengan verifikasi SHA-256) + thumbnail ke **app-private staging** (`getExternalFilesDir(DIRECTORY_MOVIES)`) dan mengirim `DELETE /api/v1/videos/cache/{task_id}`.
+- **Just-in-Time MediaStore Publish + Exact Scheduler (`AlarmManager`)**: Membangunkan HP pada menit & detik acak, mengecek `KeyguardManager` untuk alur buka kunci HP harian (`ACTION_USER_PRESENT`), menampilkan Overlay Countdown 10 detik (dengan `[Batal]` = Auto-Reschedule lokal tanpa menghapus MP4), lalu memublikasikan MP4 dari staging ke public `MediaStore` (`IS_PENDING = 1 -> 0`) **3 detik sebelum membuka `com.shopee.id`**.
+- **Accessibility Engine (`ShoFastAccessibilityService`)**: Menjalankan State Machine `STATE_1`–`STATE_7` berbahasa Indonesia dengan `Humanizer` (1.8–4.2s delay, `±12px` jitter), kebijakan partial-failure `STATE_5` (≥ 1 produk lanjut + warning; 0 produk batal), dan instant-abort bila muncul Captcha/Login.
 
 ---
 
 ## 3. Siklus Hidup File Video & Penyimpanan (Storage Lifecycle)
 
-Sesuai kesepakatan desain, penyimpanan Cloud permanen (S3/Supabase Storage) **tidak digunakan** untuk file MP4 guna menghemat kuota & biaya. Alur file video mengikuti diagram sekuens berikut:
+Penyimpanan Cloud permanen (S3/Object Storage) **tidak digunakan** untuk file MP4 guna menghemat biaya & storage. Alur lengkap file video dan ketahanannya saat PC lokal mati adalah sebagai berikut:
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant User as Pengguna (Android UI)
-    participant API as FastAPI Server
+    participant API as FastAPI Server (PC/VPS)
     participant Cache as Server Temp Cache
-    participant Phone as HP Storage (Movies/ShoFast)
+    participant DB as Managed PostgreSQL
+    participant Phone as HP Staging & Room DB
+    participant Pub as Public MediaStore (T-3s)
     participant Shopee as App Shopee (com.shopee.id)
-    participant Supa as Supabase DB
 
-    User->>API: Kirim TikTok URL (Studio / Batch)
-    API->>API: yt-dlp unduh video No-Watermark
-    API->>Cache: FFmpeg strip metadata & anti-duplikat -> output.mp4
-    API->>Supa: Simpan queue_item (status='scheduled', download_url)
-    Supa-->>User: Realtime update item masuk Antrean
+    User->>API: Kirim TikTok URL + Target HP (Studio / Batch 202)
+    API->>API: url_validator + yt-dlp unduh No-Watermark + Thumb WebP
+    API->>Cache: FFmpeg anti-duplikat -> output.mp4 + thumb.webp
+    API->>DB: Simpan queue_item (status='scheduled', target_device_id)
+    API-->>User: SSE / Poll update item masuk Antrean
 
-    Note over User,Phone: Segera / 30 menit sebelum jadwal tayang
-    User->>API: GET /api/v1/videos/download/{task_id}
-    Cache-->>Phone: Stream output.mp4 ke Movies/ShoFast/{id}.mp4
-    API->>Cache: Jadwalkan hapus cache server (atau TTL 24 jam)
-    Phone->>Supa: Update status='ready', local_file_path
+    Note over User,Phone: Eager Pre-Download segera saat PC/VPS menyala
+    Phone->>API: GET /api/v1/videos/download/{task_id} & /thumbnails/{task_id}
+    Cache-->>Phone: Stream MP4 ke app-private staging (cek SHA-256)
+    Phone->>API: DELETE /api/v1/videos/cache/{task_id} + Update status='ready'
+    Phone->>Phone: Simpan jadwal + produk di Room DB & jadwalkan ExactAlarm
 
-    Note over Phone,Shopee: Waktu jadwal acak tiba
-    Phone->>Phone: MediaScannerConnection.scanFile() -> Video jadi #1 di Galeri
-    Phone->>Shopee: Accessibility Service buka Shopee Video & upload
-    Shopee-->>Phone: Upload & Sematkan Keranjang Sukses!
-    Phone->>Phone: Hapus file lokal Movies/ShoFast/{id}.mp4
-    Phone->>Supa: Update status='completed', posted_at=NOW(), insert automation_logs
+    Note over Phone,Shopee: PC Lokal boleh mati 3-5 hari! Saat jadwal acak tiba:
+    Phone->>Phone: Cek Keyguard -> Tunggu Unlock (jika terkunci) -> Overlay 10d
+    alt User tekan [Batal]
+        Phone->>Phone: LocalRandomRescheduler geser ke slot berikutnya (MP4 TETAP ADA)
+    else Hitungan mundur selesai
+        Phone->>Pub: JIT Publish staging -> MediaStore (IS_PENDING=1->0) (T-3s)
+        Phone->>Shopee: Accessibility Service buka Shopee Video & upload (State 1-7)
+        Shopee-->>Phone: Upload & >=1 Keranjang Sukses!
+        Phone->>Pub: Hapus MP4 MediaStore + Hapus file staging
+        Phone->>Phone: Update Room status='completed' (sync ke FastAPI saat online)
+    end
 ```
 
 ### Keunggulan Siklus Ini:
-1. **Hemat Storage Cloud**: Server hanya menyimpan video sementara di `/tmp/shofast_cache` (otomatis terhapus setelah diunduh HP atau melewati TTL maksimal 24 jam).
-2. **Hemat Storage HP**: File MP4 di folder `Movies/ShoFast/` langsung dihapus oleh Android tepat setelah konfirmasi posting berhasil (`status = completed`).
-3. **Resilien Saat Offline Sesaat**: Karena video sudah diunduh di lokal HP sebelum jam tayang (`status = ready`), proses eksekusi Shopee Video tidak terhambat lag download TikTok saat jadwal tiba.
+1. **Resilien Saat PC Lokal Mati 3–5 Hari**: Berkat *Eager Pre-Download* + Room Offline Cache + *LocalRandomRescheduler*, HP tetap memposting seluruh batch berhari-hari ke depan meski PC Windows dimatikan.
+2. **Galeri HP Selalu Bersih & Dijamin Urutan #1**: Video masa depan tersimpan di sandbox aplikasi (`getExternalFilesDir`). Publikasi ke `MediaStore` baru dilakukan **3 detik sebelum Shopee dibuka** (`IS_PENDING = 1 -> 0`), sehingga video 100% muncul di posisi #1 paling atas Galeri Android 11–14 tanpa mengotori galeri harian pengguna.
+3. **Cache Server Dinamis + Fallback Aman**: File di `/tmp/shofast_cache` memakai TTL dinamis `max(24 jam, scheduled_at + 6 jam)` namun langsung dihapus begitu HP mengonfirmasi `DELETE /api/v1/videos/cache/{task_id}`. Jika cache server terhapus sebelum HP sempat unduh, backend mendukung *lazy on-demand re-fetch* dari `tiktok_url`.
 
 ---
 
-## 4. Topologi Deployment (Fleksibel: Lokal PC & Cloud VPS)
+## 4. Topologi Deployment (Transisi Mulus Lokal PC → VPS 24/7)
 
-Sistem dirancang portabel menggunakan **Docker & Docker Compose** agar pengguna dapat langsung koding dan menjalankan di laptop Windows maupun memindahkannya ke VPS 24 jam:
-
-1. **Mode Development / Lokal PC (Windows)**:
-   - Jalankan `docker compose up --build` (atau `uvicorn app.main:app --host 0.0.0.0 --port 8000`) di PC Windows (membutuhkan binary `ffmpeg` di PATH).
-   - HP Android terhubung ke PC melalui **Wi-Fi Lokal yang sama** (`http://192.168.x.x:8000`) atau **Tailscale VPN** agar tetap aman diakses dari luar rumah tanpa port-forwarding router.
-   - Base URL FastAPI dapat diubah langsung dari menu **Pengaturan Server** di dalam aplikasi Android ShoFast (tersimpan di `DataStore`) tanpa perlu compile ulang APK.
-2. **Mode Produksi 24 Jam (VPS / Cloud)**:
-   - Deploy folder `backend/` menggunakan `Dockerfile` ke VPS (Ubuntu/Debian), Railway, Fly.io, atau Render.
-   - Pastikan HTTPS aktif (via Nginx / Caddy / Reverse Proxy platform) dan `API_SECRET_KEY` diaktifkan pada `.env`.
+1. **Tahap 1 — Bulan 1–3: Mode Lokal PC (Windows + Docker + Managed PostgreSQL)**:
+   - Jalankan `docker compose up --build` di PC Windows (FastAPI + cache lokal, terhubung ke `DATABASE_URL` Managed PostgreSQL Neon/Railway — atau container `postgres:16-alpine` saat development offline).
+   - Samsung A53 & A54 terhubung ke PC melalui **Wi-Fi Lokal** (`http://192.168.x.x:8000`) atau **Tailscale VPN**, diizinkan secara terkontrol di `network_security_config.xml` khusus IP LAN/Tailscale.
+   - Base URL & Device Token dapat diubah langsung dari dialog **Pengaturan Server** di Android tanpa compile ulang APK.
+2. **Tahap 2 — Bulan Ke-3+: Mode Produksi 24/7 (VPS Linux / Cloud)**:
+   - Deploy `deploy/docker-compose.prod.yml` + **Caddy/Nginx HTTPS** ke VPS Linux dengan `DATABASE_URL` Managed PostgreSQL yang sama (atau instance Postgres VPS + cron `pg_dump` harian).
+   - Aktifkan `YTDLP_PROXY` opsional di `.env` bila IP datacenter VPS dibatasi oleh TikTok, serta jadwalkan pembaruan rutin `yt-dlp`.
+   - Di Samsung A53 & A54, cukup ganti Base URL di **Pengaturan Server** menjadi `https://api.domainmu.com` — nol perubahan kode, seluruh antrean & riwayat langsung tersambung.

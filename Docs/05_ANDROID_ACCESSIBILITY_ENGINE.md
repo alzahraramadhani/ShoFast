@@ -1,22 +1,28 @@
 # 05 — Spesifikasi Android Accessibility Engine & Autopilot (Kotlin)
 
-Dokumen ini merupakan panduan teknis mendalam untuk membangun otak otomatisasi pada aplikasi Android **ShoFast** menggunakan **Kotlin**, **AccessibilityService**, **MediaStore**, **AlarmManager**, **PowerManager.WakeLock**, dan **Floating Overlay**.
+Dokumen ini merupakan panduan teknis mendalam untuk membangun otak otomatisasi pada aplikasi Android **ShoFast** (ditargetkan pada **Samsung Galaxy A53 & A54** OneUI Android 13–15, aplikasi `com.shopee.id` **Bahasa Indonesia**) menggunakan **Kotlin**, **AccessibilityService**, **App-Private Staging + JIT MediaStore**, **AlarmManager**, **PowerManager.WakeLock**, **Keyguard Flow**, dan **Floating Overlay**.
 
 ---
 
 ## 1. Dependensi & Arsitektur Android
 
-- **Bahasa**: Kotlin (`1.9+` / `2.0+`), Coroutines & Flow
-- **UI**: Jetpack Compose (Material 3)
+- **Bahasa**: Kotlin (`2.0+`), Coroutines & Flow
+- **UI**: Jetpack Compose (Material 3) + Media3 ExoPlayer (preview modal) + Coil (thumbnail tercache)
 - **Dependency Injection**: Hilt (`dagger.hilt.android`)
-- **Database Client**: `supabase-kt` (`postgrest-kt`, `realtime-kt`, `gotrue-kt`)
-- **Networking**: Ktor Client / Retrofit + OkHttp (untuk download MP4 stream & komunikasi FastAPI)
-- **Background & Schedule**: `WorkManager` (Pre-download video) + `AlarmManager` (`setExactAndAllowWhileIdle` untuk eksekusi tepat di detik jadwal acak)
+- **Offline Storage & Sync**: **Room (SQLite Offline Cache)** + **Ktor Client (REST + SSE)** agar HP tetap mengeksekusi jadwal 3–5 hari meski PC lokal mati
+- **Keamanan Kredensial & Jaringan**: **Android Keystore / Tink Encrypted DataStore** + `network_security_config.xml` (cleartext terbatas LAN/Tailscale saat fase PC lokal; HTTPS wajib untuk VPS) + `android:allowBackup="false"`
+- **Background & Schedule**: `WorkManager` (Eager Pre-Download ke staging) + `AlarmManager` (`setExactAndAllowWhileIdle` untuk eksekusi tepat di detik jadwal acak)
 - **Target SDK**: `minSdk = 26` (Android 8.0), `targetSdk = 34` (Android 14)
 
 ---
 
-## 2. Izin Wajib (`AndroidManifest.xml`)
+## 2. Izin Wajib (`AndroidManifest.xml`), Receivers & Samsung OneUI Guardrails
+
+```xml
+<application
+    android:allowBackup="false"
+    android:networkSecurityConfig="@xml/network_security_config" ...>
+```
 
 ```xml
 <uses-permission android:name="android.permission.INTERNET" />
@@ -29,6 +35,7 @@ Dokumen ini merupakan panduan teknis mendalam untuk membangun otak otomatisasi p
 <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
 <!-- Akses penyimpanan media di Android 13+ dan Android <= 12 -->
 <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
@@ -36,8 +43,15 @@ Dokumen ini merupakan panduan teknis mendalam untuk membangun otak otomatisasi p
 <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 ```
 
+### Wajib Android 14 ForegroundService & Receivers
+1. **`AutopilotForegroundService`**: Wajib mendeklarasikan `android:foregroundServiceType="specialUse"` beserta tag `<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Scheduled Shopee Video upload automation" />`.
+2. **Pemulihan Alarm Sistem**: Daftarkan receiver untuk `BOOT_COMPLETED`, `ACTION_MY_PACKAGE_REPLACED`, dan `AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED` agar seluruh `ExactAlarm` dari Room DB otomatis didaftarkan ulang setelah HP restart atau update APK.
+3. **Panduan 5-Permission + Samsung OneUI Health Checker**:
+   - Memeriksa 5 izin: **Accessibility**, **Overlay (`SYSTEM_ALERT_WINDOW`)**, **Exact Alarm**, **Ignore Battery Optimization** (keluar dari *Sleeping/Deep Sleeping Apps* OneUI), dan **`POST_NOTIFICATIONS`** (Android 13+).
+   - Pada sideload APK di Samsung A53/A54 Android 13–15, tombol Accessibility menyertakan panduan **Allow Restricted Settings** (`App Info → ⋮ → Allow restricted settings`).
+
 ### Konfigurasi `res/xml/accessibility_service_config.xml`
-Penting: hanya dengarkan event dari aplikasi Shopee (`com.shopee.id`) saat mode autopilot aktif agar hemat baterai dan tidak membebani sistem.
+Hanya dengarkan event dari aplikasi Shopee (`com.shopee.id`) saat mode autopilot aktif agar hemat baterai dan tidak membebani sistem.
 
 ```xml
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
@@ -53,40 +67,48 @@ Penting: hanya dengarkan event dari aplikasi Shopee (`com.shopee.id`) saat mode 
 
 ---
 
-## 3. Trik MediaStore & Persiapan Pra-Eksekusi
+## 3. App-Private Staging & Just-in-Time MediaStore Publish
 
-Aplikasi Shopee Video menampilkan daftar video galeri yang diurutkan berdasarkan **`DATE_ADDED` / `DATE_MODIFIED` terbaru** (posisi paling kiri-atas di grid Galeri). Oleh karena itu, sebelum `AccessibilityService` membuka aplikasi Shopee, Android **wajib** memastikan file MP4 target berada di posisi #1 paling baru:
+Aplikasi Shopee Video mengurutkan galeri berdasarkan **`DATE_ADDED` / `DATE_MODIFIED` terbaru**. Memasukkan file berhari-hari sebelumnya ke `Movies/ShoFast/` akan mengotori galeri HP dan gagal menjamin posisi #1 karena `DATE_ADDED` dikunci sistem pada Android 11+. Oleh karena itu digunakan pola **Staging + Just-in-Time (JIT) Publish**:
 
-1. **Unduh via WorkManager** ke folder `Movies/ShoFast/sf_{queueId}.mp4` menggunakan Android `MediaStore.Video.Media`.
-2. **Tepat 3 detik sebelum meluncurkan Shopee**, perbarui `DATE_MODIFIED` / sentuh `lastModified = System.currentTimeMillis()` pada file tersebut lalu panggil:
+1. **Eager Pre-Download ke App-Private Staging (`WorkManager`)**: Segera setelah item dibuat untuk HP target (`target_device_id`), `VideoPreDownloadWorker` mengunduh MP4 ke sandbox privat `getExternalFilesDir(Environment.DIRECTORY_MOVIES)/staging/sf_{queueId}.mp4`, memverifikasi hash SHA-256, menyimpan path di Room, lalu mengirim `DELETE /api/v1/videos/cache/{task_id}` ke FastAPI.
+2. **Just-in-Time MediaStore Publish (T-3 Detik Sebelum Buka Shopee)**:
    ```kotlin
-   MediaScannerConnection.scanFile(
-       context,
-       arrayOf(localFile.absolutePath),
-       arrayOf("video/mp4")
-   ) { _, _ -> /* Siap muncul sebagai video #1 di Galeri Shopee */ }
+   // Insert ke MediaStore dengan IS_PENDING = 1 -> salin stream -> set IS_PENDING = 0
+   // sehingga DATE_ADDED & DATE_MODIFIED ter-stamp detik itu juga (pasti urutan #1 di Galeri)
    ```
-3. **Auto-Cleanup Pasca Sukses**: Setelah upload berhasil (`status = completed`), hapus entri via `contentResolver.delete(mediaUri, null, null)` agar tidak tersisa sampah MP4 di galeri HP pengguna.
+   Setelah copy selesai dan `IS_PENDING = 0`, panggil `MediaScannerConnection.scanFile(...)` dan tunggu 2–3 detik sebelum membuka `com.shopee.id`.
+3. **Auto-Cleanup Pasca Sukses vs `[Batal]`**:
+   - Setelah upload berhasil (`completed`), hapus entri publik via `contentResolver.delete(mediaUri, null, null)` **dan** hapus file di *app-private staging*.
+   - Jika pengguna menekan **`[Batal]`** pada Overlay Countdown (yang memicu Auto-Reschedule), file MP4 di *app-private staging* **TIDAK dihapus** (hanya entri MediaStore JIT bila sempat dibuat yang dibersihkan).
 
 ---
 
-## 4. Mode Eksekusi Hybrid (WakeLock + Countdown Overlay 10 Detik)
+## 4. Mode Eksekusi Hybrid (WakeActivity + Daily Phone Keyguard Flow + Overlay 10 Detik)
 
 Saat `AlarmManager` memicu waktu posting (atau pengguna menekan tombol `Jalankan Manual` di Home Page):
 1. `AutopilotForegroundService` aktif dengan notifikasi persisten.
-2. Periksa `PowerManager.isInteractive`. Jika layar mati, nyalakan layar sementara menggunakan `PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP`.
-3. Periksa `KeyguardManager.isKeyguardLocked`. Jika HP terkunci PIN/Sidik jari (tidak bisa dibypass Android), kirim notifikasi berbunyi tinggi *"Buka Kunci Layar untuk Menjalankan Autopilot ShoFast"* dan tunggu hingga `ACTION_USER_PRESENT` atau tunda 5 menit. *(Rekomendasi: gunakan Smart Lock / HP khusus tanpa kunci layar agar 100% hands-free).*
+2. Gunakan `PowerManager.PARTIAL_WAKE_LOCK` (menghindari `SCREEN_BRIGHT_WAKE_LOCK` yang deprecated) bersama translucent **`WakeActivity`** dengan `setShowWhenLocked(true)` dan `setTurnScreenOn(true)` untuk menyalakan layar secara bersih di Android 8–15.
+3. **Daily Phone Keyguard Flow (`KeyguardManager.isKeyguardLocked`)**:
+   - Karena Samsung A53 & A54 adalah HP harian ber-PIN/Sidik Jari (dan Android melarang bypass lock screen), jika layar dalam keadaan terkunci, sistem mengirim notifikasi Heads-Up/Full-Screen prioritas tinggi: *"Waktunya Posting Video #N — Buka kunci layar untuk memulai"*.
+   - `UserPresentReceiver` mendengarkan `Intent.ACTION_USER_PRESENT` dengan *grace window* **10 menit**. Begitu layar dibuka, sistem langsung melanjutkan ke Overlay Countdown 10 detik. Jika lewat 10 menit tidak dibuka, catat `SCREEN_LOCKED_TIMEOUT` dan picu Auto-Retry.
 4. Tampilkan **Floating Overlay Countdown (10 Detik)** menggunakan `WindowManager`:
    - Teks: `"Autopilot ShoFast akan memposting: Raket Nyamuk... dalam 9 dtk"`
-   - Tombol: **`[Tunda 5 Menit]`**, **`[Batal]`**, **`[Jalan Sekarang]`**.
-5. Setelah 10 detik (atau user klik *Jalan Sekarang*), overlay mengecil menjadi **Mini Floating HUD** di pojok atas layar yang menampilkan progress langkah (`1/7` s/d `7/7`) serta tombol darurat merah **`[STOP]`**.
+   - Tombol:
+     - **`[Tunda 5 Menit]`**: Geser jadwal `+5 menit` (+ jitter acak 15–45 detik).
+     - **`[Batal]`**: **Auto-Reschedule** item ke slot acak valid berikutnya (memakai `LocalRandomRescheduler` jika PC mati, lalu sinkron ke FastAPI saat online), **mempertahankan MP4 di staging**.
+     - **`[Jalan Sekarang]`**: Langsung masuk ke JIT MediaStore Publish + eksekusi Shopee.
+5. Setelah 10 detik (atau user klik *Jalan Sekarang*), overlay mengecil menjadi **Mini Floating HUD** di sudut layar yang menampilkan progress langkah (`1/7` s/d `7/7`) serta tombol darurat merah **`[STOP]`** (langsung menghentikan coroutine state machine dan melepas WakeLock).
 
 ---
 
-## 5. State Machine `ShoFastAccessibilityService` (`com.shopee.id`)
+## 5. State Machine `ShoFastAccessibilityService` (`com.shopee.id` — Bahasa Indonesia)
 
-Karena versi aplikasi Shopee (`com.shopee.id`) dapat mengubah `viewId` dari waktu ke waktu, mesin pencari node menggunakan **Strategi Pencarian Bertingkat (Multi-Strategy Node Finder)**:
-1. Prioritas 1: Cari berdasarkan **Text / Content-Description** multi-bahasa (ID/EN), contoh: `["Posting", "Unggah", "Upload", "Post"]` (case-insensitive).
+### Live Shopee Node Inspector Mode (Wajib Sebelum Hardcoding Selector)
+Sebelum mengunci selector `STATE_1`–`STATE_7`, `ShoFastAccessibilityService` menyediakan **Live Node Inspector Mode** (*dry-run dumper* yang otomatis meredaksi PII) untuk memotret hierarki node nyata aplikasi `com.shopee.id` Bahasa Indonesia langsung pada Samsung A53 & A54.
+
+Mesin pencari node menggunakan **Strategi Pencarian Bertingkat (Multi-Strategy Node Finder)**:
+1. Prioritas 1: Cari berdasarkan **Text / Content-Description** Bahasa Indonesia (dan fallback EN), contoh: `["Posting", "Unggah", "Upload", "Post"]` (case-insensitive).
 2. Prioritas 2: Cari berdasarkan **ClassName + Posisi / Hierarchy** (misal `EditText` pertama di halaman posting untuk Caption).
 3. Prioritas 3: Jika node tidak mendukung `ACTION_CLICK` langsung, gunakan **`dispatchGesture()`** di titik tengah `Rect` node tersebut dengan **variasi acak `±12px`**.
 
@@ -98,29 +120,27 @@ stateDiagram-v2
     STATE_1_LAUNCH_SHOPEE --> STATE_2_PICK_GALLERY_VIDEO : Klik Tab Video -> Klik (+) / Upload
     STATE_2_PICK_GALLERY_VIDEO --> STATE_3_VIDEO_EDITOR : Pilih Galeri -> Klik Video #1 -> Lanjutkan
     STATE_3_VIDEO_EDITOR --> STATE_4_INPUT_CAPTION : Suara Asli Biarkan Default -> Lanjutkan
-    STATE_4_INPUT_CAPTION --> STATE_5_ATTACH_PRODUCTS : Paste Caption & Hashtag
-    STATE_5_ATTACH_PRODUCTS --> STATE_6_SAFETY_CHECK : Loop 1..6 Produk (Search -> Tambah -> Selesai)
+    STATE_4_INPUT_CAPTION --> STATE_5_ATTACH_PRODUCTS : Input Caption & Hashtag (ACTION_SET_TEXT)
+    STATE_5_ATTACH_PRODUCTS --> STATE_6_SAFETY_CHECK : Loop 1..6 Produk (>=1 berhasil lanjut, 0 abort)
     STATE_6_SAFETY_CHECK --> STATE_7_POST_AND_VERIFY : Pastikan Share Sosmed OFF -> Klik Posting
-    STATE_7_POST_AND_VERIFY --> [*] : Verifikasi Selesai -> Hapus MP4 Lokal -> Tutup Shopee
+    STATE_7_POST_AND_VERIFY --> [*] : Sync Room+API -> Hapus MediaStore & Staging -> Tutup Shopee
 ```
 
 ### Detail Setiap State & Penanganannya
 
-| State | Nama Langkah | Aksi Otomatis di Aplikasi Shopee | Watchdog Timeout |
+| State | Nama Langkah | Aksi Otomatis di Aplikasi Shopee (`com.shopee.id`) | Watchdog Timeout |
 |---|---|---|---|
-| **STATE 1** | `LAUNCH_SHOPEE` | Luncurkan `com.shopee.id` (intent `FLAG_ACTIVITY_NEW_TASK \| FLAG_ACTIVITY_CLEAR_TOP`). Jika muncul pop-up promo/iklan awal, cari tombol tutup (`X`, `Tutup`, `Nanti`) dan klik. Lalu ketuk tab **`Video`** / **`Live & Video`** di navigasi bawah, kemudian ketuk ikon **`+`** (buat video). | 25 dtk |
-| **STATE 2** | `PICK_GALLERY_VIDEO` | Pada layar kamera Shopee Video, ketuk tombol **`Galeri`** / **`Unggah`** di pojok kanan bawah -> pilih filter tab **`Video`** -> ketuk item grid paling kiri-atas (index 0, file MP4 terbaru hasil `MediaScannerConnection`) -> ketuk **`Lanjutkan`** / **`Berikutnya`**. | 25 dtk |
-| **STATE 3** | `VIDEO_EDITOR` | Sesuai preferensi pengguna, **biarkan Suara Asli video utuh** (tidak mengganti musik) -> langsung ketuk **`Lanjutkan`** / **`Berikutnya`** menuju halaman Detail Postingan. | 20 dtk |
-| **STATE 4** | `INPUT_CAPTION` | Temukan `EditText` kolom deskripsi/caption (`Tambahkan deskripsi...` / `Tulis caption...`). Fokuskan node, lalu set teks menggunakan `ACTION_SET_TEXT` (atau fallback copy-paste via `ClipboardManager` + `ACTION_PASTE`) berisi `caption_text + " " + hashtags.joinToString(" ")`. Tutup keyboard (`performGlobalAction(GLOBAL_ACTION_BACK)` sekali jika keyboard menutupi tombol bawah). | 20 dtk |
-| **STATE 5** | `ATTACH_PRODUCTS` | Ketuk baris **`Tambah Produk`** / **`Tambah Keranjang`**. Untuk setiap produk (1 s/d 6) dalam daftar `queue_item_products`:<br>1. Temukan kolom pencarian di halaman pilih produk.<br>2. Masukkan `resolved_url` (atau jika hasil kosong, fallback ketik 4–5 kata pertama `product_name`).<br>3. Tekan cari/enter -> tunggu daftar produk muncul (2.5–3.5 dtk) -> klik tombol **`Tambah`** / checkbox pada produk hasil teratas (prioritaskan yang memiliki kecocokan nama/komisi).<br>4. Setelah semua 1–6 produk tercentang, ketuk **`Selesai`** / **`Simpan`** untuk kembali ke halaman posting. | 30 dtk / produk |
-| **STATE 6** | `PRE_POST_SAFETY_CHECK` | Pindai node toggle/switch berbagi otomatis (`WhatsApp`, `Instagram`, `Facebook`, `Simpan ke Galeri` opsional). Pastikan toggle berbagi ke media sosial eksternal dalam keadaan **`isChecked == false`**. Jika aktif, klik untuk mematikan. | 10 dtk |
-| **STATE 7** | `POST_AND_VERIFY` | Ketuk tombol merah **`Posting`** / **`Upload`**. Tunggu indikator unggahan/toast sukses muncul (atau deteksi layar kembali ke feed Shopee Video dengan bar progres upload hilang/selesai, maksimal tunggu 45 detik tergantung ukuran file). Setelah terkonfirmasi: update status Supabase -> `completed`, simpan log sukses, hapus file MP4 lokal, dan buka kembali `MainActivity` ShoFast (atau matikan WakeLock). | 60 dtk |
+| **STATE 1** | `LAUNCH_SHOPEE` | Luncurkan `com.shopee.id` (`FLAG_ACTIVITY_NEW_TASK \| FLAG_ACTIVITY_CLEAR_TOP`). Jika muncul pop-up promo/iklan awal, cari tombol tutup (`X`, `Tutup`, `Nanti`) dan klik. Ketuk tab **`Video`** / **`Live & Video`** di navigasi bawah, lalu ketuk ikon **`+`** (buat video). | 25 dtk |
+| **STATE 2** | `PICK_GALLERY_VIDEO` | Panggil JIT MediaStore Publish (bila belum), lalu di layar kamera Shopee Video ketuk **`Galeri`** / **`Unggah`** -> tab **`Video`** -> ketuk item grid paling kiri-atas (index 0) -> ketuk **`Lanjutkan`** / **`Berikutnya`**. | 25 dtk |
+| **STATE 3** | `VIDEO_EDITOR` | Pertahankan **Suara Asli** video utuh (tidak mengganti musik) -> langsung ketuk **`Lanjutkan`** / **`Berikutnya`** menuju halaman Detail Postingan. | 20 dtk |
+| **STATE 4** | `INPUT_CAPTION` | Fokuskan `EditText` deskripsi/caption, set teks **utamanya via `ACTION_SET_TEXT`** (hindari clipboard agar tidak memicu popup paste Android 13+; fallback clipboard hanya jika `ACTION_SET_TEXT` ditolak node) berisi `caption_text + " " + hashtags.joinToString(" ")`. Tutup keyboard (`GLOBAL_ACTION_BACK` bila menutupi tombol bawah). | 20 dtk |
+| **STATE 5** | `ATTACH_PRODUCTS` | Ketuk **`Tambah Produk`** / **`Tambah Keranjang`**. Loop 1–6 produk:<br>1. Cari menggunakan `resolved_url` (atau fallback 4–5 kata pertama `product_name`).<br>2. Tunggu hasil (2.5–3.5 dtk) -> klik **`Tambah`** / checkbox hasil terbaik.<br>3. **Kebijakan Kegagalan Parsial**: Jika sebagian produk stok habis/non-affiliate, catat `warning` di `automation_logs` dan lanjutkan. **Jika ≥ 1 produk berhasil**, ketuk **`Selesai`**/`Simpan`; **jika 0 produk berhasil**, batalkan upload agar tidak posting video tanpa keranjang! | 30 dtk / produk |
+| **STATE 6** | `PRE_POST_SAFETY_CHECK` | Pindai toggle berbagi otomatis (`WhatsApp`, `Instagram`, `Facebook`, dll.). Pastikan toggle berbagi media sosial eksternal berada pada **`isChecked == false`**. Jika menyala, klik untuk mematikan. | 10 dtk |
+| **STATE 7** | `POST_AND_VERIFY` | Ketuk **`Posting`** / **`Unggah`**. Tunggu konfirmasi unggah sukses (maks 45–60 detik). Setelah terkonfirmasi: update Room DB -> `completed` (sinkron ke FastAPI saat online), simpan log sukses, hapus file di `MediaStore` & *app-private staging*, dan tutup/kembalikan fokus. | 60 dtk |
 
 ---
 
 ## 6. Mesin Humanisasi Anti-Bot (`Humanizer.kt`)
-
-Untuk menghindari deteksi pola robot oleh SDK keamanan internal Shopee:
 
 ```kotlin
 object Humanizer {
@@ -166,11 +186,11 @@ object Humanizer {
 
 ---
 
-## 7. Penanganan Error & Auto-Retry
+## 7. Penanganan Error, Redaksi PII & Auto-Retry
 
-- **Jika State Timeout (> 25 detik)** atau muncul Captcha/Login dibutuhkan di layar Shopee:
-  1. `AccessibilityService` langsung **BERHENTI** (tidak memaksa klik terus-menerus!).
-  2. Mengambil ringkasan pohon node (`dumpNodeTreeSummary`) untuk diagnostik dan menyimpannya ke `automation_logs`.
-  3. Jika pesan mengandung kata kunci `"Verifikasi"` / `"Captcha"` / `"Login"`, hentikan auto-retry dan kirim notifikasi merah ke pengguna untuk dicek manual (keamanan akun prioritas #1).
-  4. Jika error bersifat transien (jaringan lambat, pop-up iklan Shopee menghalangi, UI telat render) dan `retry_count < auto_retry_max (2)`, jadwalkan ulang eksekusi via `AlarmManager` **5 menit + jitter acak (20–90 detik)** ke depan.
-  5. Jika sudah mencapai batas `retry_count >= 2`, tandai item `status = 'failed'` sehingga muncul di tab `Gagal` pada halaman Antrean.
+1. **Redaksi PII pada `debug_node_dump`**: Sebelum menyimpan ringkasan node tree ke `automation_logs`, seluruh teks yang menyerupai saldo/rupiah (`Rp...`), nomor telepon, email, atau deretan digit panjang (`>= 6 digit`) **wajib disamarkan (`[REDACTED]`)** dan ukuran dump dibatasi maksimal **4 KB**.
+2. **Deteksi Captcha / Login Instant Abort**: Jika ditemukan kata kunci `"Verifikasi"`, `"Captcha"`, `"Puzzle"`, `"Geser"`, `"Login"`, atau `"Masuk"` pada node layar:
+   - `ShoFastAccessibilityService` **berhenti seketika** tanpa menyentuh apapun lagi.
+   - **Jangan** memicu auto-retry; tandai item `failed` dan kirim notifikasi merah prioritas tinggi ke pengguna untuk dicek manual.
+3. **Auto-Retry Transien**: Jika gagal akibat timeout > 25 detik, gangguan jaringan, atau popup iklan tak dikenal dan `retry_count < auto_retry_max (2)`, jadwalkan ulang via `AlarmManager` **5 menit + jitter acak (20–90 detik)** ke depan. Jika mencapai batas, tandai `failed` di tab `Gagal`.
+4. **Pemulihan Crash Proses**: Saat `BootCompletedReceiver` atau app startup mendeteksi item terjebak di `processing` lebih dari 5 menit tanpa service aktif, kembalikan ke `ready` (atau jadwalkan retry bila kuota retry masih ada) agar tidak ada antrean menggantung.
