@@ -79,17 +79,17 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
 
 ## 3. Matriks Ketergantungan & Risiko Tabrakan Antar Modul
 
-| Modul / Lapisan | Bergantung Pada | Kontrak Bersama Kritis | Risiko Jika Dikerjakan Terbalik / Asal Gabung |
-|---|---|---|---|
-| **Spec & Kontrak (`0.1–0.3`)** | Keputusan `/grill-me` | OpenAPI JSON, enum DB, hex warna Figma, CI `postgres:16-alpine` | Android DTO, SQLAlchemy model, dan UI theme akan saling bertabrakan dari hari pertama. |
-| **DB & Auth Middleware (`1.1–1.4`)** | `0.2`, `0.3` | Skema Alembic `devices`, `device_settings`, `token_hash`, `MEDIA_SIGNING_SECRET` | Endpoint bisnis tidak punya isolasi `target_device_id`, rawan akses anonim & kebocoran data antar HP. |
-| **Media, Validator, AI (`2.1–2.7`)** | `1.1`, `1.3` | `url_validator`, `TEMP_VIDEO_DIR`, signature media URL, schema JSON Gemini | SSRF (`169.254.169.254`), path traversal CWE-22, FFmpeg OOM/A-V desync, atau thumbnail 403 kedaluwarsa. |
-| **Scheduler & Batch (`3.1–3.4`)** | `1.2`, `2.1–2.7` | `generate_random_window_slots` per `target_device_id`, `batch_job_items`, `FOR UPDATE SKIP LOCKED` | Double-claim oleh A53 & A54, overshoot window/kuota, atau hilangnya progress batch saat container restart. |
-| **Android Core & Room (`4.1–4.5`)** | `0.2`, `1.4`, `3.2` | Ktor DTO, Room schema v1, Keystore/Tink, `network_security_config.xml`, Figma tokens | Cleartext LAN diblokir Android 14, token bocor di backup/DataStore polos, atau app gagal saat PC mati. |
-| **Android 4 Layar UI (`5.1–5.5`)** | `4.3–4.5`, `2.4–2.7`, `3.1–3.3` | ViewModel state, `TargetDevicePicker`, Media3 preview, local thumbnail | UI crash pada link batch tidak valid, edit post tidak membatalkan MP4 lama, atau warna meleset dari Figma. |
-| **Staging, Alarm, Keyguard (`6.1–6.4`)** | `4.3`, `4.5`, `5.5` | `getExternalFilesDir` staging, JIT `MediaStore`, `ExactAlarm`, `ACTION_USER_PRESENT` | Galeri penuh video masa depan, video gagal jadi #1 di Galeri Android 14, atau service crash di FGS Android 14. |
-| **Wake, Overlay & Accessibility (`7.1–7.5`)** | `6.1–6.4`, Live Node Inspector | `WakeActivity`, `[Batal]` rescheduler, selector `com.shopee.id` ID, `STATE_1..7` | Klik buta saat layar ber-PIN, hapus MP4 padahal di-reschedule, salah klik toggle share sosmed, atau akun kena deteksi bot. |
-| **Field Test & Release (`8.1–8.3`)** | Semua fase sebelumnya | Perangkat fisik Samsung A53 & A54, keystore release, VPS ops config | Debug APK rilis ke publik, aturan OneUI Deep Sleeping Apps membunuh alarm, atau `yt-dlp` gagal di VPS. |
+| Modul / Lapisan                               | Bergantung Pada                 | Kontrak Bersama Kritis                                                                             | Risiko Jika Dikerjakan Terbalik / Asal Gabung                                                                              |
+| --------------------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| **Spec & Kontrak (`0.1–0.3`)**                | Keputusan `/grill-me`           | OpenAPI JSON, enum DB, hex warna Figma, CI `postgres:16-alpine`                                    | Android DTO, SQLAlchemy model, dan UI theme akan saling bertabrakan dari hari pertama.                                     |
+| **DB & Auth Middleware (`1.1–1.4`)**          | `0.2`, `0.3`                    | Skema Alembic `devices`, `device_settings`, `token_hash`, `MEDIA_SIGNING_SECRET`                   | Endpoint bisnis tidak punya isolasi `target_device_id`, rawan akses anonim & kebocoran data antar HP.                      |
+| **Media, Validator, AI (`2.1–2.7`)**          | `1.1`, `1.3`                    | `url_validator`, `TEMP_VIDEO_DIR`, signature media URL, schema JSON Gemini                         | SSRF (`169.254.169.254`), path traversal CWE-22, FFmpeg OOM/A-V desync, atau thumbnail 403 kedaluwarsa.                    |
+| **Scheduler & Batch (`3.1–3.4`)**             | `1.2`, `2.1–2.7`                | `generate_random_window_slots` per `target_device_id`, `batch_job_items`, `FOR UPDATE SKIP LOCKED` | Double-claim oleh A53 & A54, overshoot window/kuota, atau hilangnya progress batch saat container restart.                 |
+| **Android Core & Room (`4.1–4.5`)**           | `0.2`, `1.4`, `3.2`             | Ktor DTO, Room schema v1, Keystore/Tink, `network_security_config.xml`, Figma tokens               | Cleartext LAN diblokir Android 14, token bocor di backup/DataStore polos, atau app gagal saat PC mati.                     |
+| **Android 4 Layar UI (`5.1–5.5`)**            | `4.3–4.5`, `2.4–2.7`, `3.1–3.3` | ViewModel state, `TargetDevicePicker`, Media3 preview, local thumbnail                             | UI crash pada link batch tidak valid, edit post tidak membatalkan MP4 lama, atau warna meleset dari Figma.                 |
+| **Staging, Alarm, Keyguard (`6.1–6.4`)**      | `4.3`, `4.5`, `5.5`             | `getExternalFilesDir` staging, JIT `MediaStore`, `ExactAlarm`, `ACTION_USER_PRESENT`               | Galeri penuh video masa depan, video gagal jadi #1 di Galeri Android 14, atau service crash di FGS Android 14.             |
+| **Wake, Overlay & Accessibility (`7.1–7.5`)** | `6.1–6.4`, Live Node Inspector  | `WakeActivity`, `[Batal]` rescheduler, selector `com.shopee.id` ID, `STATE_1..7`                   | Klik buta saat layar ber-PIN, hapus MP4 padahal di-reschedule, salah klik toggle share sosmed, atau akun kena deteksi bot. |
+| **Field Test & Release (`8.1–8.3`)**          | Semua fase sebelumnya           | Perangkat fisik Samsung A53 & A54, keystore release, VPS ops config                                | Debug APK rilis ke publik, aturan OneUI Deep Sleeping Apps membunuh alarm, atau `yt-dlp` gagal di VPS.                     |
 
 ---
 
@@ -196,7 +196,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: Audit tegas aturan `AGENTS.md` Bagian 3 — nol cookie session, nol header spoofing/bypass anti-bot Shopee, nol private API endpoint; semua redirect melewati `url_validator.py`.
   - **Suggested Commit**: `feat(shopee): add ssrf-safe product url resolver with slug fallback`
 
-- [ ] **Micro-Step `2.7` — `ai_caption.py` (Gemini 2.5 Flash, Modular Provider & Schema Lock)**
+- [x] **Micro-Step `2.7` — `ai_caption.py` (Gemini 2.5 Flash, Modular Provider & Schema Lock)**
   - **Tujuan & File Target**: Membuat `backend/app/services/ai_caption.py`, `backend/app/routers/ai.py` (`POST /api/v1/ai/generate-caption`), dan `backend/tests/test_ai_caption.py`.
   - **Pre-Flight Collision Risk**: Judul TikTok / nama produk mengandung teks instruksi berbahaya (*prompt injection*) atau karakter panjang yang memecah JSON output.
   - **Verification Gate**: `pytest` (dengan mock Gemini SDK) memverifikasi batas panjang input (`keywords`, `video_title`, `product_names`), strict JSON `response_schema` (`caption_text`, `hashtags` list `3..8`), dan fallback rapi saat rate-limit/timeout API Gemini.

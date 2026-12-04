@@ -1,6 +1,6 @@
 fastapi==0.115.12
 uvicorn[standard]==0.34.0
-pydantic==2.10.6
+pydantic==2.14.4
 pydantic-settings==2.8.1
 sqlalchemy[asyncio]==2.0.38
 asyncpg==0.30.0
@@ -8,3 +8,4 @@ alembic==1.14.1
 httpx==0.28.1
 python-multipart==0.0.20
 yt-dlp==2026.11.23
+google-genai==3.7.0

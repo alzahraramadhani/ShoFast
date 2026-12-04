@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, time
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.db.models import LogStatus
 
@@ -172,3 +172,40 @@ class ResolvedProduct(BaseModel):
     commission_rate: float | None = Field(default=None, ge=0, le=100)
     thumbnail_url: str | None = None
     resolution_source: Literal["opengraph", "slug_fallback"]
+
+
+class AiGenerateCaptionRequest(BaseModel):
+    """Request payload for generating unique Shopee Video caption and hashtags."""
+
+    keywords: str | None = Field(default=None, max_length=200)
+    video_title: str = Field(min_length=1, max_length=300)
+    product_names: list[str] = Field(min_length=1, max_length=6)
+    style: str | None = Field(default=None, max_length=300)
+
+    @field_validator("video_title")
+    @classmethod
+    def validate_video_title(cls, value: str) -> str:
+        """Ensure video_title is non-empty after trimming whitespace."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("video_title must not be blank")
+        return cleaned
+
+    @field_validator("product_names")
+    @classmethod
+    def validate_product_names(cls, items: list[str]) -> list[str]:
+        """Validate each product name length stays within 1..200 chars."""
+        cleaned_items: list[str] = []
+        for item in items:
+            cleaned = item.strip()
+            if not cleaned or len(cleaned) > 200:
+                raise ValueError("Each product_names item must be between 1 and 200 characters")
+            cleaned_items.append(cleaned)
+        return cleaned_items
+
+
+class AiGenerateCaptionResponse(BaseModel):
+    """Strict structured response containing caption copy and 3..8 hashtags."""
+
+    caption_text: str = Field(min_length=1, max_length=600)
+    hashtags: list[str] = Field(min_length=3, max_length=8)
