@@ -143,8 +143,8 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: S4 & S5 tertutup — token plaintext tidak pernah disimpan di DB (hanya SHA-256 hash), timing-safe verification, rate limit pada endpoint auth/pairing.
   - **Suggested Commit**: `feat(backend): add device token auth middleware and hmac media signer`
 
-- [ ] **Micro-Step `1.4` — Endpoints Device Management (A53/A54), Device Settings & Unread Logs**
-  - **Tujuan & File Target**: Membuat `backend/app/routers/auth_devices.py` (daftar/pairing/revoke perangkat A53 & A54), `backend/app/routers/settings.py` (GET/PUT `device_settings` per device), `backend/app/routers/logs.py` (list log, unread count, `POST /logs/ack-read`), dan `backend/tests/test_devices_settings.py`.
+- [x] **Micro-Step `1.4` — Endpoints Device Management (A53/A54), Device Settings & Unread Logs**
+  - **Tujuan & File Target**: Membuat `backend/app/models/schemas.py`, `backend/app/routers/auth_devices.py` (daftar/pairing/revoke perangkat A53 & A54), `backend/app/routers/settings.py` (GET/PUT `device_settings` per device + validasi feasibility), `backend/app/routers/logs.py` (list log, unread count, `POST /logs` idempoten ber-redaksi PII, `POST /logs/ack-read`), dan `backend/tests/test_devices_settings.py`.
   - **Pre-Flight Collision Risk**: Bootstrap perangkat pertama (`A53`) sebelum ada token di DB harus menggunakan `ADMIN_BOOTSTRAP_KEY` di `.env` (sekali pakai/header khusus pairing) agar tidak ada endpoint pendaftaran terbuka tanpa proteksi.
   - **Verification Gate**: `pytest` memverifikasi A53 & A54 masing-masing menerima token unik, punya `device_settings` independen, dan `ack-read` hanya menandai log milik device terkait.
   - **Security & Anti-Bot Audit Gate**: Device A53 tidak boleh memodifikasi setting A54 secara tidak sah tanpa izin owner/scope; `min_cooldown_minutes >= 45` tervalidasi ketat di Pydantic & DB.
