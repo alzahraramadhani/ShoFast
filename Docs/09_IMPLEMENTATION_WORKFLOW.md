@@ -228,7 +228,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: Setiap baris wajib melewati `url_validator.py` (SSRF), bounded concurrency (`semaphore`), dan emit event SSE tanpa membocorkan stacktrace mentah.
   - **Suggested Commit**: `feat(backend): add crash-recoverable async batch ingestion worker`
 
-- [ ] **Micro-Step `3.4` — Backend E2E Integration Test & Audit Keamanan Docker Penuh**
+- [x] **Micro-Step `3.4` — Backend E2E Integration Test & Audit Keamanan Docker Penuh**
   - **Tujuan & File Target**: Membuat `backend/tests/test_e2e_flow.py`, menjalankan `ruff check backend/`, `pytest backend/tests/`, dan build + run `docker compose` penuh (FastAPI + PostgreSQL 16).
   - **Pre-Flight Collision Risk**: Regresi tersembunyi antar router, kebocoran file sementara, atau ketidaksesuaian konfigurasi `.env.example` dengan `config.py`.
   - **Verification Gate**: Seluruh suite `pytest` & `ruff check` hijau 100%, container sehat (`healthy`), dan skenario Studio + Batch + Download + Delete Cache lulus end-to-end.

@@ -33,6 +33,7 @@ _TAG_BREAKOUT_RE = re.compile(r"</?\s*untrusted_product_data\s*>", re.IGNORECASE
 _HASHTAG_ALLOWED_RE = re.compile(r"[^A-Za-z0-9_]+")
 _SECRET_PATTERNS = (
     re.compile(r"\bAIzaSy[0-9A-Za-z_-]{20,}\b"),
+    re.compile(r"\bAQ\.[0-9A-Za-z_-]{20,}\b"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
     re.compile(r"\bgsk_[A-Za-z0-9_-]{16,}\b"),
     re.compile(r"(?i)(api[_-]?key|x-goog-api-key|authorization)\s*[:=]\s*\S+"),
