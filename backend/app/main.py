@@ -16,7 +16,7 @@ from app.db.session import check_database_ready, dispose_engine
 from app.errors import AppError, ErrorCode, register_exception_handlers
 from app.logging_config import configure_logging, request_id_ctx
 from app.middleware.security import SecurityHeadersMiddleware
-from app.routers import ai, auth_devices, logs, media, shopee, tiktok
+from app.routers import ai, auth_devices, events, logs, media, queue, shopee, tiktok
 from app.routers import settings as settings_router
 from app.services.media_cache import periodic_cache_cleanup_loop
 
@@ -126,6 +126,10 @@ def create_app() -> FastAPI:
     application.include_router(media.router)
     application.include_router(shopee.router)
     application.include_router(ai.router)
+    application.include_router(queue.router)
+    application.include_router(queue.analytics_router)
+    application.include_router(queue.sync_router)
+    application.include_router(events.router)
 
     return application
 

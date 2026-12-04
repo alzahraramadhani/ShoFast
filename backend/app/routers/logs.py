@@ -21,6 +21,7 @@ from app.models.schemas import (
     LogAckReadRequest,
     LogAckReadResponse,
 )
+from app.routers.events import event_bus
 from app.routers.settings import resolve_target_device
 
 router = APIRouter(prefix="/api/v1/logs", tags=["Logs"])
@@ -116,6 +117,17 @@ async def create_automation_log(
     db.add(entry)
     await db.commit()
     await db.refresh(entry)
+
+    event_bus.publish(
+        current_device.owner_id,
+        "log.created",
+        {
+            "log_id": str(entry.id),
+            "device_id": str(current_device.id),
+            "status": entry.status.value,
+            "step_name": entry.step_name,
+        },
+    )
 
     payload = AutomationLogResponse.model_validate(entry).model_dump(mode="json")
     return JSONResponse(status_code=201, content=payload)

@@ -25,6 +25,7 @@ from app.models.schemas import (
     DeviceResponse,
     DeviceSettingsResponse,
 )
+from app.routers.events import event_bus
 
 router = APIRouter(prefix="/api/v1/devices", tags=["Devices"])
 
@@ -63,6 +64,12 @@ async def pair_device(
     await db.commit()
     await db.refresh(device)
     await db.refresh(settings)
+
+    event_bus.publish(
+        owner.id,
+        "device.updated",
+        {"device_id": str(device.id), "is_active": device.is_active},
+    )
 
     return DevicePairResponse(
         device=DeviceResponse.model_validate(device),
@@ -133,4 +140,9 @@ async def revoke_device(
     target.is_active = False
     await db.commit()
     await db.refresh(target)
+    event_bus.publish(
+        target.owner_id,
+        "device.updated",
+        {"device_id": str(target.id), "is_active": target.is_active},
+    )
     return DeviceResponse.model_validate(target)

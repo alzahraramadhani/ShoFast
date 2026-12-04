@@ -1,12 +1,12 @@
-"""Pydantic v2 schemas for Device Pairing, Settings, and Automation Logs."""
+"""Pydantic v2 schemas for ShoFast REST API contracts."""
 
 import uuid
-from datetime import datetime, time
-from typing import Literal
+from datetime import date, datetime, time
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.db.models import LogStatus
+from app.db.models import LogStatus, QueueStatus
 
 
 class DevicePairRequest(BaseModel):
@@ -209,3 +209,198 @@ class AiGenerateCaptionResponse(BaseModel):
 
     caption_text: str = Field(min_length=1, max_length=600)
     hashtags: list[str] = Field(min_length=3, max_length=8)
+
+
+class QueueProductInput(BaseModel):
+    """Affiliate product attached to a single queue item (1..6 per video)."""
+
+    shopee_url: str = Field(min_length=1, max_length=500)
+    resolved_url: str | None = Field(default=None, max_length=1000)
+    shop_id: str | None = Field(default=None, max_length=64)
+    item_id: str | None = Field(default=None, max_length=64)
+    product_name: str = Field(min_length=1, max_length=250)
+    price: int | None = Field(default=0, ge=0)
+    original_price: int | None = Field(default=0, ge=0)
+    commission_rate: float | None = Field(default=0.0, ge=0, le=100)
+    thumbnail_url: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("product_name")
+    @classmethod
+    def validate_product_name(cls, value: str) -> str:
+        """Ensure product_name is non-empty after stripping whitespace."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("product_name must not be blank")
+        return cleaned
+
+
+class QueueProductResponse(QueueProductInput):
+    """Serialized affiliate product row belonging to a queue item."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    queue_item_id: uuid.UUID
+    sort_order: int = Field(ge=1, le=6)
+    created_at: datetime
+
+
+class SingleQueueCreateRequest(BaseModel):
+    """Request payload to schedule or immediately post a single video."""
+
+    target_device_id: uuid.UUID
+    tiktok_url: str = Field(min_length=10, max_length=500)
+    tiktok_video_id: str | None = Field(default=None, max_length=64)
+    tiktok_author: str | None = Field(default=None, max_length=120)
+    video_title: str = Field(min_length=1, max_length=300)
+    video_duration_sec: int = Field(default=0, ge=0)
+    video_size_bytes: int = Field(default=0, ge=0)
+    backend_task_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{16,64}$")
+    file_hash_sha256: str | None = Field(default=None, pattern=r"^[a-fA-F0-9]{64}$")
+    caption_text: str = Field(default="", max_length=2200)
+    hashtags: list[str] = Field(default_factory=list, max_length=15)
+    is_immediate: bool = False
+    scheduled_at: datetime | None = None
+    products: list[QueueProductInput] = Field(min_length=1)
+
+
+class QueueItemResponse(BaseModel):
+    """Full queue item payload returned to Android Queue, Studio, and Home screens."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    sequence_number: int
+    owner_id: uuid.UUID
+    target_device_id: uuid.UUID
+    batch_id: uuid.UUID | None = None
+    tiktok_url: str
+    tiktok_video_id: str | None = None
+    tiktok_author: str | None = None
+    video_title: str
+    video_duration_sec: int
+    video_size_bytes: int
+    thumbnail_task_id: str | None = None
+    thumbnail_url: str | None = None
+    backend_task_id: str | None = None
+    processed_download_url: str | None = None
+    local_file_path: str | None = None
+    file_hash_sha256: str | None = None
+    caption_text: str
+    hashtags: list[str]
+    is_immediate: bool
+    scheduled_at: datetime
+    posted_at: datetime | None = None
+    claim_expires_at: datetime | None = None
+    cache_expires_at: datetime | None = None
+    status: QueueStatus
+    retry_count: int
+    version: int
+    error_message: str | None = None
+    products: list[QueueProductResponse]
+    created_at: datetime
+    updated_at: datetime
+
+
+class QueueTabCounts(BaseModel):
+    """Per-tab counters displayed on QueueScreen."""
+
+    scheduled: int
+    processing: int
+    completed: int
+    failed: int
+
+
+class QueueListResponse(BaseModel):
+    """Paginated queue listing with tab counts and server timestamp for delta sync."""
+
+    items: list[QueueItemResponse]
+    total: int
+    counts_by_tab: QueueTabCounts
+    server_time: datetime
+
+
+class QueueItemUpdateRequest(BaseModel):
+    """Optimistically locked partial update for an existing queue item."""
+
+    expected_version: int = Field(ge=1)
+    target_device_id: uuid.UUID | None = None
+    tiktok_url: str | None = Field(default=None, max_length=500)
+    backend_task_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{16,64}$")
+    file_hash_sha256: str | None = Field(default=None, pattern=r"^[a-fA-F0-9]{64}$")
+    video_title: str | None = Field(default=None, min_length=1, max_length=300)
+    caption_text: str | None = Field(default=None, max_length=2200)
+    hashtags: list[str] | None = Field(default=None, max_length=15)
+    scheduled_at: datetime | None = None
+    products: list[QueueProductInput] | None = Field(default=None, min_length=1)
+
+
+class QueueRescheduleRequest(BaseModel):
+    """Explicit or auto-random reschedule payload (used by Overlay [Batal] & Queue menu)."""
+
+    expected_version: int | None = Field(default=None, ge=1)
+    scheduled_at: datetime | None = None
+
+
+class QueueClaimRequest(BaseModel):
+    """Optional lease duration for atomic device queue claim."""
+
+    lease_seconds: int = Field(default=300, ge=60, le=900)
+
+
+class QueueStatusUpdateRequest(BaseModel):
+    """Optimistically locked state transition from the target Android executor."""
+
+    status: QueueStatus
+    expected_version: int = Field(ge=1)
+    local_file_path: str | None = Field(default=None, max_length=500)
+    posted_at: datetime | None = None
+    scheduled_at: datetime | None = None
+    retry_count: int | None = Field(default=None, ge=0, le=5)
+    error_message: str | None = Field(default=None, max_length=1000)
+
+
+class ProductivityTodayResponse(BaseModel):
+    """Daily productivity summary computed strictly in Asia/Jakarta (WIB) timezone."""
+
+    target_device_id: uuid.UUID
+    date_wib: date
+    posted_today: int
+    pending_queue: int
+    failed_count: int
+    success_rate_percent: float
+    affiliate_carts_tagged_today: int
+
+
+class OfflineMutation(BaseModel):
+    """Single offline Room PendingSync mutation replayed upon reconnection."""
+
+    client_mutation_id: uuid.UUID
+    mutation_type: Literal["queue_status_update", "queue_reschedule", "log_create"]
+    queue_item_id: uuid.UUID | None = None
+    expected_version: int | None = Field(default=None, ge=1)
+    payload: dict[str, Any]
+    occurred_at: datetime
+
+
+class OfflineSyncBatchRequest(BaseModel):
+    """Batch of up to 100 offline mutations from Android Room."""
+
+    mutations: list[OfflineMutation] = Field(min_length=1, max_length=100)
+
+
+class OfflineMutationResult(BaseModel):
+    """Per-mutation outcome returned to Android Room sync engine."""
+
+    client_mutation_id: uuid.UUID
+    outcome: Literal["applied", "duplicate_ignored", "version_conflict", "error"]
+    new_version: int | None = None
+    server_error_code: str | None = None
+    message: str | None = None
+
+
+class OfflineSyncBatchResponse(BaseModel):
+    """Response envelope for POST /api/v1/sync/offline-batch."""
+
+    results: list[OfflineMutationResult]
+    server_time: datetime

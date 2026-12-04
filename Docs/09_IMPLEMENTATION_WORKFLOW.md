@@ -214,7 +214,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: Aturan Anti-Bot #3 (`AGENTS.md`) terverifikasi — slot selalu acak sampai menit & detik dan independen antara A53 vs A54.
   - **Suggested Commit**: `feat(scheduler): add hardened per-device stratified random scheduler`
 
-- [ ] **Micro-Step `3.2` — Single Queue CRUD, Atomic Device Claim & WIB Analytics**
+- [x] **Micro-Step `3.2` — Single Queue CRUD, Atomic Device Claim & WIB Analytics**
   - **Tujuan & File Target**: Membuat `backend/app/routers/queue.py` (`POST /api/v1/queue/single`, `GET /api/v1/queue`, `PATCH /api/v1/queue/{id}`, `POST /api/v1/queue/{id}/reschedule`, `POST /api/v1/queue/{id}/retry`, `DELETE /api/v1/queue/{id}`, `POST /api/v1/queue/claim-next`, `PATCH /api/v1/queue/{id}/status`, `GET /api/v1/analytics/today`), `backend/app/routers/events.py` (SSE), dan `backend/tests/test_queue_crud.py`.
   - **Pre-Flight Collision Risk**: Konflik klaim antara A53 dan A54, produk > 6 tidak ditolak, edit `scheduled_at`/`tiktok_url` tidak memperbarui status MP4, atau bug timezone `00:00–06:59 WIB` pada analitik harian.
   - **Verification Gate**: `pytest` terhadap PostgreSQL memverifikasi CRUD, batas 1–6 produk, `SELECT ... FOR UPDATE SKIP LOCKED` terisolasi per `target_device_id`, `cancelled` & `reschedule`, dan hitungan analitik akurat pada `23:55` & `00:05 WIB`.
