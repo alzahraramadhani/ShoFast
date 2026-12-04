@@ -9,3 +9,4 @@ httpx==0.28.1
 python-multipart==0.0.20
 yt-dlp==2026.11.23
 google-genai==3.7.0
+tzdata==2026.6

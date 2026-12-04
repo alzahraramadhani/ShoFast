@@ -207,7 +207,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
 
 ### Phase 3 — Backend Scheduler & Queue/Batch Orchestration (4 Micro-Steps)
 
-- [ ] **Micro-Step `3.1` — `scheduler.py` (Per-Device Stratified Random Windowing Hardened)**
+- [x] **Micro-Step `3.1` — `scheduler.py` (Per-Device Stratified Random Windowing Hardened)**
   - **Tujuan & File Target**: Membuat `backend/app/services/scheduler.py` dan `backend/tests/test_scheduler.py`.
   - **Pre-Flight Collision Risk**: Pembagian nol (`daily_quota <= 0`), window lebih sempit dari `(daily_quota - 1) * min_cooldown_minutes`, melebihi kuota hari yang sudah terisi slot lama, overshoot batas `window_end`, naive datetime tanpa `Asia/Jakarta`, atau infinite loop.
   - **Verification Gate**: `pytest` komprehensif: distribusi acak dalam `[window_start, window_end]` WIB, cooldown `>= 45m`, menghormati slot existing di `target_device_id` yang sama, spill-over multi-hari tanpa melebihi kuota harian, validasi `ValueError` pada parameter tidak layak, dan circuit breaker max 365 hari.
