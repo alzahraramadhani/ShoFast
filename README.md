@@ -19,7 +19,6 @@
 - **🛒 Automated 1–6 Affiliate Cart Tagging (`AccessibilityService`)** — Searches and attaches 1 to 6 Shopee affiliate products per video inside `com.shopee.id` using humanized delays (1.8–4.2s random) and jittered tap coordinates (`±12px`).
 - **📱 Hybrid Execution Mode (`WakeLock` + 10s Overlay)** — Wakes the device screen at scheduled times, displays a 10-second interactive countdown overlay (`Snooze 5 Min` / `Cancel`), and shows a Mini Floating HUD during execution.
 - **🧹 Zero Permanent Cloud Storage & Auto-Cleanup** — Processed MP4 files are only cached temporarily on the server and downloaded to `Movies/ShoFast/` on the phone, then automatically deleted immediately after upload completion (`completed`).
-- **📊 100% Safe Commission Reporting (`Shopee CSV Import`)** — Zero account scraping or private API calls; earnings summaries, daily performance charts, and top-performing products are safely imported from official Shopee Affiliate CSV reports alongside local posting productivity metrics.
 
 ---
 
@@ -27,7 +26,7 @@
 
 To protect the user's Shopee Affiliate account from `af-ac-enc-dat`, `x-sap-ri` anti-bot flags, or account restrictions (`F01`/`D01`):
 1. **No Private API or Cookie Scraping**: ShoFast never intercepts WebView cookies or calls Shopee's private internal APIs.
-2. **No Commission Screen Scraping**: Real-time commission balances are checked manually inside the Shopee app; ShoFast only parses officially exported CSV reports and local posting statistics.
+2. **No Commission Screen or Scraping**: ShoFast intentionally omits any Commission tracking or scraping module; real-time commission balances are checked manually inside the official Shopee app.
 3. **Human-Like Automation**: Randomized non-static schedules, natural delays, coordinate jitter, external social auto-share toggles verified `OFF`, and instant abort whenever a Captcha or login verification prompt appears.
 
 ---
@@ -60,17 +59,16 @@ flowchart LR
 
 ---
 
-## 🎨 UI/UX Design (5 Figma Screens)
+## 🎨 UI/UX Design (4 Figma Screens)
 
 All Android screens follow the visual design references located in [`Docs/Design Figma/`](Docs/Design%20Figma):
 
 | Screen | Functional Overview | Design Reference |
 |---|---|---|
-| **Home** | Accessibility Service status, Today's Summary, Next Scheduled Post, Quick Actions, & Recent Activity | [`Home Page.jpg`](Docs/Design%20Figma/Home%20Page.jpg) |
-| **Content Studio** | Single-post creation: Clean HD TikTok fetch, AI Caption, Multi-Product Tagger (1–6), & Immediate Post toggle | [`Studio Page.jpg`](Docs/Design%20Figma/Studio%20Page.jpg) |
-| **Batch Ingestion** | Multi-line input (`TikTok Link \| Shopee Link 1, 2`), per-video unique AI captions, & **Random Time Window Scheduler** | [`Batch Page.jpg`](Docs/Design%20Figma/Batch%20Page.jpg) |
-| **Queue Manager** | Status filter tabs (`Scheduled`, `Processing`, `Completed`, `Failed`), auto/manual retry, & quick actions | [`Antrean Page.jpg`](Docs/Design%20Figma/Antrean%20Page.jpg) |
-| **Affiliate Commission** | **Official Shopee CSV Import**, Daily Performance Bar Chart, & Top Earning Products (`CR %`) | [`Komisi Page.jpg`](Docs/Design%20Figma/Komisi%20Page.jpg) |
+| **Home** | Accessibility Service status, Next Scheduled Post, Quick Actions, & Recent Activity | [`Home Page.svg`](Docs/Design%20Figma/Home%20Page.svg) |
+| **Content Studio** | Single-post creation: Clean HD TikTok fetch, AI Caption, Multi-Product Tagger (1–6), & Immediate Post toggle | [`Studio Page.svg`](Docs/Design%20Figma/Studio%20Page.svg) |
+| **Batch Ingestion** | Multi-line input (`TikTok Link \| Product 1, Product 2`), per-video unique AI captions, & **Random Time Window Scheduler** | [`Batch Page.svg`](Docs/Design%20Figma/Batch%20Page.svg) |
+| **Queue Manager** | Status filter tabs (`Scheduled`, `Processing`, `Completed`, `Failed`), auto/manual retry, & quick actions | [`Antrean Page.svg`](Docs/Design%20Figma/Antrean%20Page.svg) |
 
 ---
 
@@ -90,7 +88,7 @@ ShoFast/
 │   ├── CODEOWNERS
 │   └── PULL_REQUEST_TEMPLATE.md
 ├── Docs/
-│   ├── Design Figma/               # 5 UI visual design references
+│   ├── Design Figma/               # 4 UI visual design references (.svg)
 │   ├── 01_PRD_AND_FEATURES.md
 │   ├── 02_SYSTEM_ARCHITECTURE.md
 │   ├── 03_DATABASE_SCHEMA.md
@@ -154,7 +152,7 @@ This repository follows **GitHub Flow** and **Conventional Commits** (`<type>(<s
 
 - [`AGENTS.md`](AGENTS.md) — Core AI coding agent guide, anti-bot safeguards & mandatory Git auto-push rules
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — Branching model, Conventional Commits & release tagging
-- [`Docs/01_PRD_AND_FEATURES.md`](Docs/01_PRD_AND_FEATURES.md) — Product requirements & 5-screen feature specs
+- [`Docs/01_PRD_AND_FEATURES.md`](Docs/01_PRD_AND_FEATURES.md) — Product requirements & 4-screen feature specs
 - [`Docs/02_SYSTEM_ARCHITECTURE.md`](Docs/02_SYSTEM_ARCHITECTURE.md) — Hybrid architecture & video storage lifecycle
 - [`Docs/03_DATABASE_SCHEMA.md`](Docs/03_DATABASE_SCHEMA.md) — Database schema & Supabase PostgreSQL DDL
 - [`Docs/04_BACKEND_API_SPEC.md`](Docs/04_BACKEND_API_SPEC.md) — FastAPI REST endpoints, FFmpeg pipeline & Stratified Random Scheduler

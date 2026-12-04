@@ -1,11 +1,10 @@
 # 01 — Product Requirements Document (PRD) & Spesifikasi Fitur ShoFast
 
-Dokumen ini mendefinisikan visi produk, batasan keamanan anti-bot, serta spesifikasi fungsional lengkap dari **ShoFast** berdasarkan 5 layar desain Figma pada folder [`Docs/Design Figma`](file:///c:/ShoFast/Docs/Design%20Figma):
-- [`Home Page.jpg`](file:///c:/ShoFast/Docs/Design%20Figma/Home%20Page.jpg)
-- [`Studio Page.jpg`](file:///c:/ShoFast/Docs/Design%20Figma/Studio%20Page.jpg)
-- [`Batch Page.jpg`](file:///c:/ShoFast/Docs/Design%20Figma/Batch%20Page.jpg)
-- [`Antrean Page.jpg`](file:///c:/ShoFast/Docs/Design%20Figma/Antrean%20Page.jpg)
-- [`Komisi Page.jpg`](file:///c:/ShoFast/Docs/Design%20Figma/Komisi%20Page.jpg)
+Dokumen ini mendefinisikan visi produk, batasan keamanan anti-bot, serta spesifikasi fungsional lengkap dari **ShoFast** berdasarkan 4 layar desain Figma pada folder [`Docs/Design Figma`](file:///c:/ShoFast/Docs/Design%20Figma):
+- [`Home Page.svg`](file:///c:/ShoFast/Docs/Design%20Figma/Home%20Page.svg)
+- [`Studio Page.svg`](file:///c:/ShoFast/Docs/Design%20Figma/Studio%20Page.svg)
+- [`Batch Page.svg`](file:///c:/ShoFast/Docs/Design%20Figma/Batch%20Page.svg)
+- [`Antrean Page.svg`](file:///c:/ShoFast/Docs/Design%20Figma/Antrean%20Page.svg)
 
 ---
 
@@ -25,33 +24,30 @@ Dokumen ini mendefinisikan visi produk, batasan keamanan anti-bot, serta spesifi
 Berdasarkan analisis mendalam terhadap sistem deteksi bot Shopee (`af-ac-enc-dat`, `x-sap-ri`, TLS fingerprinting, dan pelacakan pola waktu):
 1. **DILARANG menembak Internal API Shopee secara langsung** menggunakan cookie WebView/session hijacking untuk upload maupun sinkronisasi komisi, karena berisiko tinggi memicu Captcha berulang, logout paksa, hingga pembatasan/banned akun (`F01`/`D01`).
 2. **DILARANG melakukan scraping layar halaman Komisi Affiliate Shopee** via Accessibility Service, karena menambah jejak interaksi non-manusia pada WebView sensitif Shopee.
-3. **Pengecekan Komisi Real-Time** dilakukan secara manual oleh pengguna langsung di aplikasi Shopee. Sebagai gantinya, fitur **Komisi & Ringkasan** di ShoFast ditenagai secara **100% aman** oleh:
-   - **Import File CSV Resmi** dari portal/ekspor laporan Shopee Affiliate.
-   - **Statistik Produktivitas Autopilot** (total video tayang, jumlah keranjang tersemat, tingkat keberhasilan posting).
+3. **Tanpa Fitur / Tab Komisi di ShoFast**: Sesuai keputusan desain terbaru, tab `Komisi` dan kartu statistik komisi di Home telah dihapus. Pengecekan komisi real-time dilakukan secara **manual** oleh pengguna langsung di aplikasi Shopee agar akun 100% terbebas dari jejak interaksi mencurigakan.
 4. **Jadwal Upload Tidak Pernah Kaku/Robotik**: Sistem menggunakan algoritma *Stratified Random Windowing* dengan variasi menit & detik acak serta jeda cooldown minimum antar video.
 5. **Humanized Interaction**: Setiap ketukan, pengetikan, dan transisi layar pada Accessibility Service memiliki jeda acak (1.8–4.2 detik) dan variasi koordinat sentuhan (`±12px`).
 
 ---
 
-## 3. Spesifikasi Fungsional Per Halaman (5 Layar)
+## 3. Spesifikasi Fungsional Per Halaman (4 Layar)
 
 ### 3.1. Home Page (`HomeScreen`)
-Referensi visual: [`Home Page.jpg`](file:///c:/ShoFast/Docs/Design%20Figma/Home%20Page.jpg)
+Referensi visual: [`Home Page.svg`](file:///c:/ShoFast/Docs/Design%20Figma/Home%20Page.svg)
 
 | Komponen UI | Spesifikasi Fungsional |
 |---|---|
-| **Header Bar** | Logo ShoFast (ikon petir "VOLT"), judul `ShoFast`, ikon lonceng notifikasi (menampilkan riwayat peringatan kegagalan/error), dan avatar profil pengguna. |
-| **Accessibility Service Status Banner** | Menampilkan status real-time apakah `ShoFastAccessibilityService` aktif (`Aktif` hijau) atau mati (`Nonaktif` merah). Tombol `Cek Izin >` membuka dialog/halaman pemeriksaan izin (Accessibility, Overlay `SYSTEM_ALERT_WINDOW`, Exact Alarm, dan Battery Optimization). |
-| **Ringkasan Hari Ini** | - Kartu utama menampilkan **Estimasi Komisi** (dari data Import CSV resmi terakhir, atau metrik **Video Terposting Hari Ini** bila belum ada CSV yang diimpor) + grafik batang mini per jam.<br>- Dua kartu ringkasan di bawahnya: **Total Klik** & **Pesanan Sah** (atau **Keranjang Tersemat** & **Tingkat Sukses Autopilot %**). Link `Detail` mengarahkan ke tab Komisi. |
-| **Jadwal Berikutnya** | Menampilkan 1 item antrean paling dekat dari status `scheduled` / `ready`:<br>- Pill waktu merah (`20:00 WIB (Dalam 45 Menit)` dihitung dinamis dari `scheduled_at`).<br>- Pill status (`• Siap Tayang` jika video MP4 sudah terunduh di HP, atau `• Mengunduh` jika masih diproses).<br>- Thumbnail, judul video, jumlah produk disematkan, dan nomor urut antrean.<br>- Tombol **`Jalankan Manual`**: Memicu countdown overlay 10 detik dan langsung mengeksekusi upload video ini.<br>- Tombol **`Edit Post`**: Membuka item di Studio Page dalam mode edit. |
+| **Header Bar** | Logo ShoFast (ikon petir "VOLT"), judul `ShoFast`, ikon lonceng notifikasi (menampilkan riwayat peringatan kegagalan/error), dan avatar profil pengguna (membuka pengaturan server backend). |
+| **Accessibility Service Status Banner** | Menampilkan status real-time apakah `ShoFastAccessibilityService` aktif (`Aktif` hijau) atau mati (`Nonaktif` merah). Tombol `Cek Izin >` membuka dialog/halaman pemeriksaan 4 izin (Accessibility, Overlay `SYSTEM_ALERT_WINDOW`, Exact Alarm, dan Battery Optimization). |
+| **Jadwal Berikutnya** | Menampilkan 1 item antrean paling dekat dari status `scheduled` / `ready`:<br>- Pill waktu merah (`20:00 WIB (Dalam 45 Menit)` dihitung dinamis dari `scheduled_at`).<br>- Pill status (`• Siap Tayang` jika video MP4 sudah terunduh di HP, atau `• Mengunduh` jika masih diproses).<br>- Thumbnail, judul video, jumlah produk disematkan (`2 Produk Disematkan`), dan nomor urut antrean (`Video #08`).<br>- Tombol **`Jalankan Manual`**: Memicu countdown overlay 10 detik dan langsung mengeksekusi upload video ini.<br>- Tombol **`Edit Post`**: Membuka item di Studio Page dalam mode edit. |
 | **Aksi Cepat** | - Tombol merah **`Buat Post Baru`**: Navigasi ke tab `Studio`.<br>- Tombol putih **`Batch Ingestion`**: Navigasi ke halaman `Batch`. |
-| **Aktivitas Terakhir** | Menampilkan 2–3 log terbaru dari tabel `automation_logs` (misal: *"Kipas Angin Leher Portable — Berhasil diunggah ke Shopee Video • 1 Keranjang Tersemat"*). Link `Semua Log` membuka sheet log lengkap. |
-| **Floating Bottom Navigation** | Pill melayang gelap (`#1A1A1A`) dengan 4 menu: `Home`, `Studio`, `Antrean` (badge merah jumlah antrean `Terjadwal`), dan `Komisi`. |
+| **Aktivitas Terakhir** | Menampilkan 2–3 log terbaru dari tabel `automation_logs` (misal: *"Kipas Angin Leher Portable — Berhasil diunggah ke Shopee Video"*). Link `Semua Log` membuka sheet log lengkap. |
+| **Floating Bottom Navigation** | Pill melayang gelap (`#1A1A1A`) dengan **3 menu utama**: `Home`, `Studio`, dan `Antrean` (dengan badge merah jumlah antrean `Terjadwal`). |
 
 ---
 
 ### 3.2. Content Studio Page (`StudioScreen`)
-Referensi visual: [`Studio Page.jpg`](file:///c:/ShoFast/Docs/Design%20Figma/Studio%20Page.jpg)
+Referensi visual: [`Studio Page.svg`](file:///c:/ShoFast/Docs/Design%20Figma/Studio%20Page.svg)
 
 Digunakan untuk membuat 1 postingan Shopee Video secara mendetail (single-post mode) atau mengedit post yang sudah dijadwalkan.
 
@@ -75,25 +71,24 @@ Digunakan untuk membuat 1 postingan Shopee Video secara mendetail (single-post m
 ---
 
 ### 3.3. Batch Ingestion Page (`BatchScreen`)
-Referensi visual: [`Batch Page.jpg`](file:///c:/ShoFast/Docs/Design%20Figma/Batch%20Page.jpg)
+Referensi visual: [`Batch Page.svg`](file:///c:/ShoFast/Docs/Design%20Figma/Batch%20Page.svg)
 
 Digunakan untuk mengimpor puluhan pasang video & produk secara masal dalam sekali kerja, dilengkapi penjadwalan acak anti-bot.
 
 1. **Bagian 1 — Input Link Masal**:
-   - Editor teks bernomor baris (`01`, `02`, `03`, ...) dengan format baku per baris:
-     `Link TikTok | Link Produk Shopee 1, Link Produk Shopee 2` (mendukung 1–6 link Shopee dipisah koma `,` setelah pemisah pipe `|`).
-   - Badge real-time di kanan atas menghitung baris valid: misal `• 3 Pasang Terdeteksi` (atau badge error jika format baris tidak valid).
+   - Subteks aturan: *"Mendukung 1–6 link produk per baris, dipisah koma setelah tanda `|`."*
+   - Kotak format baku: `Link TikTok | Link Produk 1, Link Produk 2`.
+   - Editor teks bernomor baris (`01`, `02`, `03`, ...) dengan badge real-time di kanan atas (`• 3 Pasang Terdeteksi`).
    - Tombol bantuan `Bersihkan` dan `Isi Sampel Link`.
-2. **Bagian 2 — Penjadwalan Acak Anti-Bot (`Rentang Jam & Kuota Harian`)**:
-   - Berbeda dari interval kaku di desain awal, bagian ini mengimplementasikan **Algoritma Stratified Random Windowing** agar jadwal posting tidak pernah terdeteksi sebagai pola bot:
-     - **Pilihan Target Video per Hari**:
-       - `3 Video / Hari` (Rekomendasi Aman)
-       - `5 Video / Hari` (Mode Aktif)
-       - `Kustom`: Pengguna bebas memasukkan angka `N Video / Hari` (misal: 2, 4, 7, 10 video/hari).
-     - **Pemilih Rentang Jam Upload (`WIB Timezone`)**:
-       - `Jam Mulai`: misal `09:00 WIB`
-       - `Jam Selesai`: misal `17:00 WIB`
-     - **Pratinjau Distribusi Acak**: Sistem otomatis membagi rentang waktu `[Jam Mulai .. Jam Selesai]` ke dalam `N` jendela waktu dan mengambil menit & detik **secara acak** dengan jeda aman antar posting (cooldown minimum). Jika batch berisi 15 video dengan target 5 video/hari, otomatis dibagi ke 3 hari berturut-turut dengan jam acak berbeda setiap hari.
+2. **Bagian 2 — Jadwal Acak Anti-Bot (`Stratified Random Windowing` • `WIB Timezone`)**:
+   - **Target Posting Harian**:
+     - `3 Video / Hari` (`Rekomendasi Aman` — distribusi merata di 3 jendela waktu acak)
+     - `5 Video / Hari` (frekuensi tinggi dengan jeda acak otomatis)
+     - `Kustom Target`: Pengguna bebas memasukkan angka `N vid` (misal: `4 vid`).
+   - **Rentang Jam Aktif**:
+     - Input `DARI JAM` (default `09:00 AM` / `09:00 WIB`)
+     - Input `SAMPAI JAM` (default `05:00 PM` / `17:00 WIB`)
+   - **Info Keamanan**: *"Waktu posting diacak hingga menit & detik tiap hari dengan cooldown minimum 45 menit antar posting untuk menghindari deteksi bot."* Jika jumlah video melebihi target harian, sisa antrean otomatis digeser (*spill-over*) ke hari-hari berikutnya dengan jam acak yang berbeda.
 3. **Bagian 3 — Smart Per-Video AI Caption & Hashtag**:
    - Input `Masukkan Kata Kunci / Gaya Bahasa` (opsional, berlaku sebagai arahan gaya/CTA global untuk batch tersebut).
    - Saat proses batch dijalankan, **FastAPI + Gemini AI** membuatkan **caption & hashtag yang UNIK untuk masing-masing baris video** berdasarkan *Nama Produk Shopee* dan *Judul Asli TikTok* baris tersebut, sehingga tidak terjadi duplikasi teks caption antarpengunggahan.
@@ -103,7 +98,7 @@ Digunakan untuk mengimpor puluhan pasang video & produk secara masal dalam sekal
 ---
 
 ### 3.4. Manajemen Antrean Page (`QueueScreen`)
-Referensi visual: [`Antrean Page.jpg`](file:///c:/ShoFast/Docs/Design%20Figma/Antrean%20Page.jpg)
+Referensi visual: [`Antrean Page.svg`](file:///c:/ShoFast/Docs/Design%20Figma/Antrean%20Page.svg)
 
 1. **Header**: Judul `Manajemen Antrean` dan total penghitung `Total N Video`.
 2. **Tab Filter Horizontal** dengan badge penghitung:
@@ -120,19 +115,6 @@ Referensi visual: [`Antrean Page.jpg`](file:///c:/ShoFast/Docs/Design%20Figma/An
      - `Coba Ulang (Retry)` (untuk item `Gagal`)
      - `Hapus dari Antrean` (sekaligus menghapus file MP4 lokal jika ada)
 4. **Floating Action Button**: `+ Tambah Video` merah di kanan bawah (mengarah ke `Studio` atau pilihan `Studio / Batch`).
-
----
-
-### 3.5. Komisi & Performa Page (`CommissionScreen`)
-Referensi visual: [`Komisi Page.jpg`](file:///c:/ShoFast/Docs/Design%20Figma/Komisi%20Page.jpg)
-
-Sesuai kebijakan **100% Anti-Bot Safe**:
-- Tombol pojok kanan atas pada desain Figma (`Sinkron Shopee`) diganti fungsinya menjadi **`Import CSV Shopee`** untuk mengimpor file laporan `.csv` resmi yang diunduh pengguna dari portal Shopee Affiliate (tanpa login/scraping bot ke Shopee).
-- Dilengkapi mode tampilan tab atau sub-ringkasan **Statistik Produktivitas Posting** (data lokal/Supabase murni yang selalu real-time tanpa perlu CSV).
-- **Filter Periode**: `Hari Ini`, `7 Hari`, `30 Hari`, `Kustom`.
-- **Kartu Ringkasan Pendapatan**: Total Estimasi Komisi (contoh: `Rp 3.450.000`), persentase pertumbuhan (`↗ +22%`), total pesanan sah, dan total klik.
-- **Grafik Performa Harian**: Bar chart vertikal dengan tooltip interaktif saat batang tanggal disentuh (`Rp 215.000`).
-- **Produk Paling Menghasilkan**: Daftar peringkat produk dengan thumbnail, jumlah pesanan, Conversion Rate (`CR %`), dan nilai komisi.
 
 ---
 

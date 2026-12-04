@@ -9,7 +9,7 @@ Dokumen ini menjelaskan arsitektur teknis **Hybrid** yang menghubungkan Aplikasi
 ```mermaid
 flowchart TB
     subgraph ANDROID["HP Android Pengguna (Kotlin + Jetpack Compose)"]
-        UI["UI Layer (Home, Studio, Batch, Antrean, Komisi)"]
+        UI["UI Layer (Home, Studio, Batch, Antrean)"]
         VM["ViewModels + Repository"]
         WORK["AlarmManager + WorkManager (Pre-Downloader & Trigger)"]
         OVERLAY["Floating Overlay (10s Countdown & HUD Monitor)"]
@@ -20,7 +20,7 @@ flowchart TB
 
     subgraph SUPABASE["Supabase Cloud (BaaS)"]
         AUTH["Supabase Auth (Single-User / Internal)"]
-        DB["PostgreSQL (queue_items, products, logs, settings, csv_reports)"]
+        DB["PostgreSQL (queue_items, products, logs, settings)"]
         RT["Supabase Realtime (WebSocket Sync)"]
     end
 
@@ -63,15 +63,14 @@ Berjalan sebagai container Docker (bisa di PC Windows lokal via Wi-Fi/Tailscale 
 - **Resolusi Link Produk Shopee Secara Aman**: Mengikuti redirect HTTP shortlink (`s.shopee.co.id`, `shp.ee`) dan membaca tag publik OpenGraph / struktur URL (`shop_id`, `item_id`, nama produk dari slug/title) tanpa mengakses private endpoint berproteksi anti-bot.
 - **Generator AI Caption & Hashtag Unik**: Menggunakan `gemini-2.5-flash` (dengan arsitektur abstrak agar bisa beralih ke OpenAI/Groq lewat `.env`) untuk membuat hook, deskripsi singkat, CTA, dan hashtag yang unik pada setiap video.
 - **Algoritma Penjadwalan Acak Anti-Bot**: Menghitung slot waktu acak terstratifikasi dalam rentang jam pilihan user (misal `09:00–17:00 WIB`).
-- **Parser CSV Laporan Komisi**: Mengimpor file `.csv` resmi laporan Shopee Affiliate ke tabel `commission_snapshots` dan `commission_top_products`.
 
 ### 2.2. Supabase (Database & State Synchronization)
-- Menyimpan state antrean (`queue_items`), produk tertaut (`queue_item_products`), pengaturan jadwal (`app_settings`), riwayat log (`automation_logs`), dan laporan komisi CSV (`commission_snapshots`).
+- Menyimpan state antrean (`queue_items`), produk tertaut (`queue_item_products`), pengaturan jadwal (`app_settings`), dan riwayat log (`automation_logs`).
 - Memanfaatkan **Supabase Realtime** agar setiap perubahan status dari backend maupun eksekutor di HP langsung tercermin di layar Antrean dan Home Page tanpa perlu refresh manual.
 - Menggunakan autentikasi simpel untuk penggunaan internal (email/password tunggal pada Supabase Auth + shared `X-API-Key` untuk komunikasi HP ke FastAPI).
 
 ### 2.3. Aplikasi Android (`Kotlin + Jetpack Compose`)
-- **UI & Manajemen Antrean**: Implementasi 1:1 terhadap 5 desain Figma.
+- **UI & Manajemen Antrean**: Implementasi 1:1 terhadap 4 desain Figma (`.svg`).
 - **Background Pre-Downloader (`WorkManager`)**: Mengunduh file MP4 hasil FFmpeg dari FastAPI ke direktori publik HP (`Movies/ShoFast/`) dan membersihkan cache setelah upload sukses.
 - **Exact Scheduler (`AlarmManager`)**: Membangunkan HP tepat pada menit & detik acak yang ditentukan, menyalakan layar via `WakeLock`, dan menampilkan Countdown Overlay 10 detik.
 - **Accessibility Engine (`ShoFastAccessibilityService`)**: Mengendalikan UI aplikasi Shopee (`com.shopee.id`) secara terstruktur untuk memilih video terbaru dari galeri, menempelkan caption, mencari & mencentang 1–6 produk affiliate, mematikan auto-share medsos, dan menekan tombol Posting.

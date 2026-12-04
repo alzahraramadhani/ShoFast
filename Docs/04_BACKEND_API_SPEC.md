@@ -1,6 +1,6 @@
 # 04 — Spesifikasi Backend API, FFmpeg Anti-Duplikat & Algoritma Jadwal Acak (FastAPI)
 
-Backend **ShoFast** dibangun menggunakan **Python 3.11+ (FastAPI)** yang berjalan di dalam container Docker (bisa di PC Windows lokal atau VPS Linux 24 jam). Backend bertanggung jawab untuk mengekstrak video TikTok tanpa watermark, memproses anti-duplikat FFmpeg, meresolve metadata produk Shopee secara aman, menghasilkan caption AI unik via `gemini-2.5-flash`, menghitung jadwal acak terstratifikasi, serta mem-parsing CSV laporan komisi Shopee Affiliate.
+Backend **ShoFast** dibangun menggunakan **Python 3.11+ (FastAPI)** yang berjalan di dalam container Docker (bisa di PC Windows lokal atau VPS Linux 24 jam). Backend bertanggung jawab untuk mengekstrak video TikTok tanpa watermark, memproses anti-duplikat FFmpeg, meresolve metadata produk Shopee secara aman, menghasilkan caption AI unik via `gemini-2.5-flash`, dan menghitung jadwal acak terstratifikasi.
 
 ---
 
@@ -21,16 +21,14 @@ backend/
     │   ├── tiktok.py              # /api/v1/tiktok/* & /api/v1/videos/download/*
     │   ├── shopee.py              # /api/v1/shopee/resolve-product
     │   ├── ai.py                  # /api/v1/ai/generate-caption
-    │   ├── queue.py               # /api/v1/queue/single & /api/v1/queue/batch
-    │   └── commission.py          # /api/v1/commission/import-csv
+    │   └── queue.py               # /api/v1/queue/single & /api/v1/queue/batch
     └── services/
         ├── supabase_client.py     # Singleton Supabase Admin Client (Service Role)
         ├── tiktok_downloader.py   # Wrapper yt-dlp + thumbnail extractor
         ├── ffmpeg_processor.py    # Anti-duplikat FFmpeg pipeline + SHA256 hash
         ├── shopee_parser.py       # Safe redirect resolver & URL/OG metadata parser
         ├── ai_caption.py          # Modular LLM Provider (Default: Gemini 2.5 Flash)
-        ├── scheduler.py           # Stratified Random Windowing + Cooldown Anti-Bot
-        └── csv_importer.py        # Parser CSV resmi Shopee Affiliate
+        └── scheduler.py           # Stratified Random Windowing + Cooldown Anti-Bot
 ```
 
 ---
@@ -182,9 +180,6 @@ Endpoint utama **Batch Ingestion Page**. Memproses banyak baris sekaligus:
   ]
 }
 ```
-
-### 3.6. `POST /api/v1/commission/import-csv`
-Menerima upload file `.csv` (`multipart/form-data`) laporan komisi resmi yang diunduh user dari Portal Shopee Affiliate, mem-parsing kolom tanggal, klik, pesanan, estimasi komisi, dan top produk, lalu menyimpannya dengan aman ke `commission_snapshots` & `commission_top_products`.
 
 ---
 

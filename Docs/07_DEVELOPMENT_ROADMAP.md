@@ -10,7 +10,7 @@ Dokumen ini menjadi peta jalan (*roadmap*) eksekusi koding untuk membangun **Sho
 c:\ShoFast\
 ├── AGENTS.md                         # Instruksi utama & aturan anti-bot untuk AI coding agent
 ├── Docs/                             # Seluruh spesifikasi & referensi visual Figma
-│   ├── Design Figma/                 # 5 screenshot referensi UI
+│   ├── Design Figma/                 # 4 file desain referensi UI (.svg)
 │   ├── 01_PRD_AND_FEATURES.md
 │   ├── 02_SYSTEM_ARCHITECTURE.md
 │   ├── 03_DATABASE_SCHEMA.md
@@ -24,7 +24,7 @@ c:\ShoFast\
 │   ├── requirements.txt
 │   ├── .env.example
 │   ├── app/
-│   └── tests/                        # Pytest unit test (scheduler, ffmpeg, csv parser)
+│   └── tests/                        # Pytest unit test (scheduler, ffmpeg, shopee parser)
 └── android/                          # Native Android Project (Kotlin + Jetpack Compose)
     ├── build.gradle.kts
     ├── settings.gradle.kts
@@ -37,7 +37,7 @@ c:\ShoFast\
                 ├── di/               # Hilt Modules
                 ├── domain/           # Models & UseCases
                 ├── service/          # ShoFastAccessibilityService, StateMachine, Overlay, AlarmReceiver
-                └── ui/               # Theme, Navigation, Home, Studio, Batch, Queue, Commission
+                └── ui/               # Theme, Navigation, Home, Studio, Batch, Queue
 ```
 
 ---
@@ -51,19 +51,19 @@ c:\ShoFast\
    - Container/server FastAPI berjalan di port `8000` dan `GET /health` mengembalikan `{"status": "ok"}`.
    - Koneksi ke Supabase berhasil diuji.
 
-### Fase 2: Layanan Inti Backend (Media, AI, Shopee Parser, Scheduler, CSV)
+### Fase 2: Layanan Inti Backend (Media, AI, Shopee Parser, Scheduler)
 1. Implementasi `tiktok_downloader.py` + `ffmpeg_processor.py` (uji unduh link `vt.tiktok.com` dan verifikasi metadata asli terhapus via `ffprobe` serta hash SHA-256 selalu unik).
 2. Implementasi `shopee_parser.py` (aman tanpa scraping private endpoint; resolusi shortlink -> extract `shop_id`, `item_id`, `product_name`).
 3. Implementasi `ai_caption.py` dengan `gemini-2.5-flash` (uji output format JSON ketat agar `caption_text` dan `hashtags` rapi).
-4. Implementasi `scheduler.py` (*Stratified Random Windowing*) dan `csv_importer.py`.
+4. Implementasi `scheduler.py` (*Stratified Random Windowing*).
 5. **Verifikasi Fase 2**:
    - Jalankan `pytest backend/tests/` untuk memverifikasi algoritma penjadwalan acak (memastikan seluruh slot berada dalam `09:00–17:00 WIB`, menjaga `min_cooldown_minutes >= 45`, dan spillover multi-hari berfungsi benar).
    - Uji seluruh endpoint melalui Swagger UI (`/docs`) atau skrip uji API.
 
-### Fase 3: Fondasi Proyek Android & Design System UI (5 Layar)
+### Fase 3: Fondasi Proyek Android & Design System UI (4 Layar)
 1. Buat proyek Android Jetpack Compose + Hilt + `supabase-kt` + Ktor + WorkManager.
-2. Bangun `Theme`, `Color`, `Type`, `ShoFastTopBar`, dan `FloatingBottomNavBar` sesuai [`Docs/06_UI_UX_DESIGN_SYSTEM.md`](file:///c:/ShoFast/Docs/06_UI_UX_DESIGN_SYSTEM.md).
-3. Implementasi 5 layar utama (`HomeScreen`, `StudioScreen`, `BatchScreen`, `QueueScreen`, `CommissionScreen`) terhubung dengan ViewModel dan data nyata dari Supabase & FastAPI, plus layar/dialog Pengaturan URL Server Backend.
+2. Bangun `Theme`, `Color`, `Type`, `ShoFastTopBar`, dan `FloatingBottomNavBar` (3 tab: `Home`, `Studio`, `Antrean`) sesuai [`Docs/06_UI_UX_DESIGN_SYSTEM.md`](file:///c:/ShoFast/Docs/06_UI_UX_DESIGN_SYSTEM.md).
+3. Implementasi 4 layar utama (`HomeScreen`, `StudioScreen`, `BatchScreen`, `QueueScreen`) terhubung dengan ViewModel dan data nyata dari Supabase & FastAPI, plus dialog Pengaturan Server Backend & Pemeriksaan 4 Izin.
 4. **Verifikasi Fase 3**:
    - `./gradlew assembleDebug` sukses tanpa error.
    - Uji alur Studio (Fetch TikTok -> Generate AI Caption -> Tambah 1–6 Produk -> Simpan ke Antrean) dan alur Batch Ingestion (input multi-baris -> jadwal acak terisi di Supabase).
@@ -83,7 +83,6 @@ c:\ShoFast\
    - Lakukan inspeksi hierarki node aplikasi Shopee (`com.shopee.id`) versi terbaru menggunakan `adb shell uiautomator dump` atau logger internal `ShoFastAccessibilityService` saat pengembangan untuk memastikan seluruh pencocokan teks/view di `STATE_1`–`STATE_7` akurat 100%.
    - Uji skenario **Postingan Langsung Sekarang** dengan 1 produk, kemudian uji skenario **Batch 3 produk keranjang sekaligus** hingga video terunggah dan file lokal terhapus otomatis.
 
-### Fase 6: Pemolesan Akhir, Import CSV & Uji Tahan Banting
-1. Uji fitur `Import CSV Shopee` di Halaman Komisi dengan sampel CSV laporan Shopee Affiliate Indonesia.
-2. Uji skenario layar mati (`WakeLock`), skenario klik `Tunda 5 Menit` pada Overlay, dan skenario kegagalan jaringan (verifikasi Auto-Retry & pencatatan di tab `Gagal`).
-3. Pastikan dokumentasi dan konfigurasi produksi (`docker-compose.yml`, release APK keystore) rapi dan siap dipakai harian.
+### Fase 6: Pemolesan Akhir & Uji Tahan Banting
+1. Uji skenario layar mati (`WakeLock`), skenario klik `Tunda 5 Menit` pada Overlay, dan skenario kegagalan jaringan (verifikasi Auto-Retry & pencatatan di tab `Gagal`).
+2. Pastikan dokumentasi dan konfigurasi produksi (`docker-compose.yml`, release APK keystore) rapi dan siap dipakai harian.

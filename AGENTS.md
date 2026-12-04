@@ -19,7 +19,7 @@ File ini adalah referensi konteks utama bagi setiap AI Coding Agent atau develop
 
 ## 3. Aturan Ketat Keamanan Anti-Bot (CRITICAL)
 1. **JANGAN PERNAH** mengimplementasikan scraping atau pemanggilan Private/Internal API Shopee menggunakan cookie/session WebView untuk upload video maupun sinkronisasi komisi. Hal ini melanggar keamanan Shopee (`af-ac-enc-dat` / `x-sap-ri`) dan membahayakan akun pengguna.
-2. **JANGAN PERNAH** menggunakan `AccessibilityService` untuk membaca/men-scrape halaman Laporan Komisi Affiliate di aplikasi Shopee. Halaman Komisi di ShoFast hanya membaca file **Import CSV Resmi Shopee Affiliate** dan **Statistik Produktivitas Posting** lokal/Supabase.
+2. **JANGAN PERNAH** menggunakan `AccessibilityService` untuk membaca/men-scrape halaman Laporan Komisi Affiliate di aplikasi Shopee. Aplikasi ShoFast **tidak memiliki** halaman atau fitur sinkronisasi/import laporan komisi—pengecekan komisi dilakukan secara manual langsung oleh pengguna di aplikasi Shopee.
 3. **Jadwal Penuploadan Wajib Acak**: Selalu gunakan algoritma *Stratified Random Windowing* (`app/services/scheduler.py`) di dalam rentang jam pilihan user (misal `N` video/hari antara `09:00–17:00 WIB` dengan cooldown minimum 45 menit) — jangan pernah menjadwalkan di jam dan menit statis yang sama tiap hari.
 4. **Humanized Automation**: Setiap aksi pada `ShoFastAccessibilityService` wajib melewati `Humanizer.humanDelay()` (1.8–4.2 detik acak) dan ketukan koordinat ber-jitter (`±12px`). Jika menemukan layar Captcha atau verifikasi login di Shopee, **hentikan otomasi segera** dan beri tahu pengguna.
 
@@ -28,8 +28,8 @@ File ini adalah referensi konteks utama bagi setiap AI Coding Agent atau develop
 ## 4. Peta Dokumentasi Spesifikasi (`Docs/`)
 Sebelum menulis kode pada modul mana pun, baca dokumen spesifikasi terkait di bawah ini:
 
-1. **Desain Visual Referensi (Figma)**: [`Docs/Design Figma/`](file:///c:/ShoFast/Docs/Design%20Figma) (`Home Page.jpg`, `Studio Page.jpg`, `Batch Page.jpg`, `Antrean Page.jpg`, `Komisi Page.jpg`)
-2. **Kebutuhan Produk & 5 Halaman**: [`Docs/01_PRD_AND_FEATURES.md`](file:///c:/ShoFast/Docs/01_PRD_AND_FEATURES.md)
+1. **Desain Visual Referensi (Figma)**: [`Docs/Design Figma/`](file:///c:/ShoFast/Docs/Design%20Figma) (`Home Page.svg`, `Studio Page.svg`, `Batch Page.svg`, `Antrean Page.svg`)
+2. **Kebutuhan Produk & 4 Halaman**: [`Docs/01_PRD_AND_FEATURES.md`](file:///c:/ShoFast/Docs/01_PRD_AND_FEATURES.md)
 3. **Arsitektur Sistem & Siklus File**: [`Docs/02_SYSTEM_ARCHITECTURE.md`](file:///c:/ShoFast/Docs/02_SYSTEM_ARCHITECTURE.md)
 4. **Skema Database & SQL DDL Supabase**: [`Docs/03_DATABASE_SCHEMA.md`](file:///c:/ShoFast/Docs/03_DATABASE_SCHEMA.md)
 5. **Spesifikasi Backend API, FFmpeg & Scheduler**: [`Docs/04_BACKEND_API_SPEC.md`](file:///c:/ShoFast/Docs/04_BACKEND_API_SPEC.md)

@@ -78,30 +78,6 @@ erDiagram
         timestamptz created_at
     }
 
-    commission_snapshots {
-        uuid id PK
-        date report_date
-        int total_clicks
-        int valid_orders
-        bigint estimated_commission
-        numeric conversion_rate
-        text source_filename
-        timestamptz imported_at
-    }
-
-    commission_top_products {
-        uuid id PK
-        date period_start
-        date period_end
-        text product_name
-        text item_id
-        text thumbnail_url
-        int total_orders
-        numeric conversion_rate
-        bigint total_commission
-        timestamptz imported_at
-    }
-
     batch_jobs ||--o{ queue_items : contains
     queue_items ||--o{ queue_item_products : tags_1_to_6
     queue_items ||--o{ automation_logs : records
@@ -234,35 +210,6 @@ CREATE TABLE IF NOT EXISTS public.automation_logs (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Ringkasan harian hasil Import CSV Resmi Shopee Affiliate (100% Aman Anti-Bot)
-CREATE TABLE IF NOT EXISTS public.commission_snapshots (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
-    report_date DATE NOT NULL,
-    total_clicks INTEGER NOT NULL DEFAULT 0,
-    valid_orders INTEGER NOT NULL DEFAULT 0,
-    estimated_commission BIGINT NOT NULL DEFAULT 0,
-    conversion_rate NUMERIC(5,2) NOT NULL DEFAULT 0.00,
-    source_filename TEXT,
-    imported_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(user_id, report_date)
-);
-
--- Daftar produk berpenghasilan tertinggi hasil Import CSV Resmi Shopee Affiliate
-CREATE TABLE IF NOT EXISTS public.commission_top_products (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
-    period_start DATE NOT NULL,
-    period_end DATE NOT NULL,
-    product_name TEXT NOT NULL,
-    item_id TEXT,
-    thumbnail_url TEXT,
-    total_orders INTEGER NOT NULL DEFAULT 0,
-    conversion_rate NUMERIC(5,2) NOT NULL DEFAULT 0.00,
-    total_commission BIGINT NOT NULL DEFAULT 0,
-    imported_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
 -- =========================================================================
 -- 3. INDEXES
 -- =========================================================================
@@ -277,9 +224,6 @@ CREATE INDEX IF NOT EXISTS idx_queue_item_products_parent
 
 CREATE INDEX IF NOT EXISTS idx_automation_logs_created 
     ON public.automation_logs (created_at DESC);
-
-CREATE INDEX IF NOT EXISTS idx_commission_snapshots_date 
-    ON public.commission_snapshots (report_date DESC);
 
 -- =========================================================================
 -- 4. TRIGGERS (Auto-update updated_at)
@@ -311,8 +255,6 @@ ALTER TABLE public.batch_jobs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.queue_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.queue_item_products ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.automation_logs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.commission_snapshots ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.commission_top_products ENABLE ROW LEVEL SECURITY;
 
 -- Kebijakan akses pemilik (authenticated user & service_role backend)
 CREATE POLICY "Owner access app_settings" ON public.app_settings
@@ -336,12 +278,6 @@ CREATE POLICY "Owner access queue_item_products" ON public.queue_item_products
 CREATE POLICY "Owner access automation_logs" ON public.automation_logs
     FOR ALL USING (auth.uid() = user_id OR user_id IS NULL);
 
-CREATE POLICY "Owner access commission_snapshots" ON public.commission_snapshots
-    FOR ALL USING (auth.uid() = user_id OR user_id IS NULL);
-
-CREATE POLICY "Owner access commission_top_products" ON public.commission_top_products
-    FOR ALL USING (auth.uid() = user_id OR user_id IS NULL);
-
 -- Aktifkan Supabase Realtime untuk sinkronisasi otomatis ke Android UI
 ALTER PUBLICATION supabase_realtime ADD TABLE public.queue_items;
 ALTER PUBLICATION supabase_realtime ADD TABLE public.automation_logs;
@@ -349,9 +285,9 @@ ALTER PUBLICATION supabase_realtime ADD TABLE public.automation_logs;
 
 ---
 
-## 3. View Statistik Produktivitas Autopilot (Alternatif 100% Aman Pengganti Scraping Komisi)
+## 3. View Statistik Produktivitas Autopilot (Opsional)
 
-Tambahkan View SQL berikut agar aplikasi Android dapat langsung mengambil statistik produktivitas tanpa perlu menghitung manual di sisi klien:
+Tambahkan View SQL berikut apabila ingin menampilkan ringkasan produktivitas posting harian di Home Page atau log diagnostik:
 
 ```sql
 CREATE OR REPLACE VIEW public.v_posting_productivity_today AS
