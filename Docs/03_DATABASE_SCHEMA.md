@@ -93,8 +93,11 @@ erDiagram
         bool is_immediate
         timestamptz scheduled_at
         timestamptz posted_at
+        timestamptz claim_expires_at
+        timestamptz cache_expires_at
         queue_status status
         int retry_count
+        int version
         text error_message
         timestamptz created_at
         timestamptz updated_at
@@ -118,6 +121,7 @@ erDiagram
 
     automation_logs {
         uuid id PK
+        uuid client_event_id UK
         uuid device_id FK
         uuid queue_item_id FK
         text step_name
@@ -247,7 +251,8 @@ CREATE TABLE IF NOT EXISTS public.batch_jobs (
     min_cooldown_minutes INTEGER NOT NULL DEFAULT 45 CHECK (min_cooldown_minutes BETWEEN 15 AND 720),
     global_keywords TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_batch_jobs_window CHECK (window_end > window_start)
 );
 
 -- Status per baris batch agar crash-recoverable & mendukung retry-failed-lines
@@ -277,8 +282,8 @@ CREATE TABLE IF NOT EXISTS public.queue_items (
     tiktok_video_id TEXT,
     tiktok_author TEXT,
     video_title TEXT NOT NULL,
-    video_duration_sec INTEGER NOT NULL DEFAULT 0,
-    video_size_bytes BIGINT NOT NULL DEFAULT 0,
+    video_duration_sec INTEGER NOT NULL DEFAULT 0 CHECK (video_duration_sec >= 0),
+    video_size_bytes BIGINT NOT NULL DEFAULT 0 CHECK (video_size_bytes >= 0),
     thumbnail_task_id TEXT,              -- ID thumbnail lokal (/api/v1/thumbnails/{task_id})
 
     -- Manajemen File Video
@@ -295,8 +300,11 @@ CREATE TABLE IF NOT EXISTS public.queue_items (
     is_immediate BOOLEAN NOT NULL DEFAULT FALSE,
     scheduled_at TIMESTAMPTZ NOT NULL,
     posted_at TIMESTAMPTZ,
+    claim_expires_at TIMESTAMPTZ,        -- Lease timestamp untuk atomic claim & recovery
+    cache_expires_at TIMESTAMPTZ,        -- TTL dinamis max(24h, scheduled_at + 6h)
     status queue_status NOT NULL DEFAULT 'scheduled',
-    retry_count INTEGER NOT NULL DEFAULT 0,
+    retry_count INTEGER NOT NULL DEFAULT 0 CHECK (retry_count >= 0),
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
     error_message TEXT,
 
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -328,12 +336,13 @@ CREATE TABLE IF NOT EXISTS public.queue_item_products (
 -- Log detail per langkah Accessibility Service & Aktivitas Terakhir
 CREATE TABLE IF NOT EXISTS public.automation_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    client_event_id UUID UNIQUE,         -- Idempotency key untuk sinkronisasi offline Room
     device_id UUID REFERENCES public.devices(id) ON DELETE CASCADE,
     queue_item_id UUID REFERENCES public.queue_items(id) ON DELETE CASCADE,
     step_name TEXT NOT NULL,             -- misal: 'LAUNCH_SHOPEE', 'ATTACH_PRODUCT', 'CLICK_POST'
     status log_status NOT NULL DEFAULT 'info',
     message TEXT NOT NULL,
-    debug_node_dump TEXT,                -- Wajib ter-redaksi PII (maks 4 KB)
+    debug_node_dump TEXT CHECK (debug_node_dump IS NULL OR char_length(debug_node_dump) <= 4096), -- Wajib ter-redaksi PII (maks 4 KB)
     is_read BOOLEAN NOT NULL DEFAULT FALSE,
     acknowledged_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -344,6 +353,13 @@ CREATE TABLE IF NOT EXISTS public.automation_logs (
 -- =========================================================================
 CREATE INDEX IF NOT EXISTS idx_queue_items_device_status_schedule
     ON public.queue_items (target_device_id, status, scheduled_at ASC);
+
+CREATE INDEX IF NOT EXISTS idx_queue_items_device_updated
+    ON public.queue_items (target_device_id, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_queue_items_cache_expires
+    ON public.queue_items (cache_expires_at)
+    WHERE backend_task_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_queue_items_device_tiktok_id
     ON public.queue_items (target_device_id, tiktok_video_id);
@@ -361,7 +377,7 @@ CREATE INDEX IF NOT EXISTS idx_batch_job_items_batch_status
     ON public.batch_job_items (batch_id, status, line_number);
 
 -- =========================================================================
--- 4. TRIGGERS (Auto-update updated_at)
+-- 4. TRIGGERS (Auto-update updated_at & optimistic locking version)
 -- =========================================================================
 CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS TRIGGER AS $$
@@ -371,10 +387,23 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+CREATE OR REPLACE FUNCTION public.bump_queue_item_version()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.version = OLD.version + 1;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
 DROP TRIGGER IF EXISTS trg_queue_items_updated_at ON public.queue_items;
 CREATE TRIGGER trg_queue_items_updated_at
     BEFORE UPDATE ON public.queue_items
     FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+DROP TRIGGER IF EXISTS trg_queue_items_bump_version ON public.queue_items;
+CREATE TRIGGER trg_queue_items_bump_version
+    BEFORE UPDATE ON public.queue_items
+    FOR EACH ROW EXECUTE FUNCTION public.bump_queue_item_version();
 
 DROP TRIGGER IF EXISTS trg_device_settings_updated_at ON public.device_settings;
 CREATE TRIGGER trg_device_settings_updated_at

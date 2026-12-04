@@ -88,6 +88,8 @@ YTDLP_PROXY=
 
 ## 3. Keamanan Endpoint, Anti-SSRF & Kontrak REST + SSE
 
+Spesifikasi OpenAPI 3.1.0 yang dapat dibaca mesin (*canonical contract*) didefinisikan pada [`Docs/openapi.yaml`](openapi.yaml). Seluruh implementasi router FastAPI (`backend/app/routers/`) dan klien Ktor Android (`android/`) **wajib** 100% mematuhi skema tersebut.
+
 ### 3.1. Autentikasi & Proteksi Path
 - **Endpoint Publik**: Hanya `GET /health` (liveness) yang terbuka tanpa autentikasi. `GET /health/ready` melakukan check `SELECT 1` ke PostgreSQL.
 - **Device Bearer Token**: Seluruh endpoint `/api/v1/*` mewajibkan header `Authorization: Bearer <DEVICE_TOKEN>`. Backend menghitung SHA-256 digest token, mencocokkan terhadap `devices.token_hash` dengan `hmac.compare_digest` (saat `is_active = true`), dan menyuntikkan `current_device` ke konteks request.
@@ -115,13 +117,78 @@ Seluruh URL eksternal sebelum disentuh `yt-dlp` maupun `httpx` wajib melewati va
   - `DELETE /api/v1/videos/cache/{task_id}` → menghapus file MP4 sementara di `/tmp/shofast_cache` segera setelah Android memverifikasi SHA-256 hasil pre-download (dengan TTL fallback `max(24h, scheduled_at + 6h)` serta lazy on-demand re-fetch bila cache sempat terhapus).
   - `POST /api/v1/shopee/resolve-product` → SSRF-safe redirect resolution + OpenGraph / fallback slug (`shop_id`, `item_id`, `product_name`; HTTP 403 tidak boleh crash).
   - `POST /api/v1/ai/generate-caption` → `gemini-2.5-flash` dengan `response_schema` JSON ketat dan sanitasi panjang input/anti-prompt-injection.
-- **Queue, Batch, Logs & SSE**:
-  - `POST /api/v1/queue/single`, `GET /api/v1/queue`, `PATCH /api/v1/queue/{id}`, `POST /api/v1/queue/{id}/reschedule`, `POST /api/v1/queue/{id}/retry`, `DELETE /api/v1/queue/{id}`
+- **Queue, Batch, Sync, Logs & SSE**:
+  - `POST /api/v1/queue/single`, `GET /api/v1/queue` (mendukung delta sync `?updated_since=`), `GET /api/v1/queue/{id}`, `PATCH /api/v1/queue/{id}` (dengan `expected_version`), `POST /api/v1/queue/{id}/reschedule`, `POST /api/v1/queue/{id}/retry`, `DELETE /api/v1/queue/{id}`
   - `POST /api/v1/queue/claim-next` → atomic claim memakai `SELECT ... FOR UPDATE SKIP LOCKED` terfilter `target_device_id` milik token pemanggil.
-  - `PATCH /api/v1/queue/{id}/status`
+  - `PATCH /api/v1/queue/{id}/status` (wajib menyertakan `expected_version` → `409 VERSION_CONFLICT` bila usang)
   - `POST /api/v1/queue/batch` → validasi maks 50 baris & 1–6 produk/baris, simpan `batch_jobs` + `batch_job_items`, langsung kembalikan **`202 Accepted`** dengan `batch_id`, lalu worker async memproses dengan bounded concurrency & pemulihan crash.
   - `GET /api/v1/queue/batch/{batch_id}` & `POST /api/v1/queue/batch/{batch_id}/retry-failed`
-  - `GET /api/v1/analytics/today`, `GET /api/v1/logs`, `POST /api/v1/logs`, `POST /api/v1/logs/ack-read`, `GET /api/v1/events/stream` (SSE).
+  - `POST /api/v1/sync/offline-batch` → sinkronisasi idempoten mutasi Room Android (`client_mutation_id`) setelah PC/VPS kembali online.
+  - `GET /api/v1/analytics/today`, `GET /api/v1/logs`, `POST /api/v1/logs` (idempoten via `client_event_id`), `POST /api/v1/logs/ack-read`, `GET /api/v1/events/stream` (SSE).
+
+### 3.4. Standar Error Envelope & Katalog Error Code
+Seluruh respons error (`4xx` / `5xx`) wajib mengembalikan amplop JSON seragam berikut:
+
+```json
+{
+  "error": {
+    "code": "VERSION_CONFLICT",
+    "message": "Versi item antrean sudah berubah di server.",
+    "details": { "expected_version": 2, "actual_version": 3 },
+    "request_id": "8e3b9f58-4a8e-4e92-8b3d-2f93cb1a1b02"
+  }
+}
+```
+
+| HTTP | Error Code | Kapan Digunakan |
+|---|---|---|
+| `401` | `UNAUTHORIZED`, `DEVICE_REVOKED`, `INVALID_MEDIA_SIGNATURE`, `MEDIA_SIGNATURE_EXPIRED` | Token bearer hilang/salah/dicabut atau tanda tangan HMAC URL media tidak valid/kedaluwarsa. |
+| `403` | `FORBIDDEN_DEVICE_SCOPE` | Device mencoba memodifikasi resource atau mengklaim antrean milik device lain di luar cakupan izinnya. |
+| `400` | `INVALID_URL`, `SSRF_BLOCKED`, `TASK_ID_INVALID` | URL melanggar domain allowlist / IP non-publik per hop atau `task_id` tidak memenuhi `^[a-zA-Z0-9_-]{16,64}$`. |
+| `404`/`410` | `NOT_FOUND`, `CACHE_EXPIRED` | Resource tidak ditemukan atau file MP4 sementara di cache sudah melewati TTL (sebelum lazy re-fetch). |
+| `409` | `VERSION_CONFLICT` | Optimistic concurrency lock gagal (`expected_version != current.version`). |
+| `422` | `VALIDATION_ERROR`, `PRODUCT_LIMIT_EXCEEDED`, `BATCH_LINE_LIMIT_EXCEEDED`, `WINDOW_INFEASIBLE` | Validasi Pydantic gagal, produk > 6, baris batch > 50, atau `(daily_quota - 1) * min_cooldown_minutes >= window`. |
+| `429` | `RATE_LIMITED` | Batas rate request terlampaui (terutama endpoint pairing/fetch). |
+| `502`/`504` | `TIKTOK_FETCH_FAILED`, `FFMPEG_FAILED`, `FFMPEG_TIMEOUT`, `AI_PROVIDER_ERROR`, `INTERNAL_ERROR` | Kegagalan eksternal `yt-dlp`/FFmpeg/Gemini atau timeout eksekusi media. |
+
+### 3.5. Kontrak Sinkronisasi Offline Room (`POST /api/v1/sync/offline-batch`)
+Agar HP Android tetap dapat mengeksekusi jadwal dan menekan `[Batal]` (auto-reschedule) saat PC lokal mati 3–5 hari penuh:
+1. Setiap perubahan offline di Room dicatat ke `PendingSyncEntity` dengan UUID `client_mutation_id` unik (`mutation_type`: `queue_status_update`, `queue_reschedule`, atau `log_create`).
+2. Saat terhubung kembali ke FastAPI, Android mengirim hingga 100 mutasi ke `POST /api/v1/sync/offline-batch`.
+3. Server memproses berurutan per mutasi dan mengembalikan status per item: `applied`, `duplicate_ignored` (mis. `client_event_id` log sudah pernah masuk), `version_conflict` (klien harus tarik state terbaru lewat `GET /api/v1/queue?updated_since=...`), atau `error`.
+
+### 3.6. Protokol Server-Sent Events (`GET /api/v1/events/stream`)
+- **Autentikasi Ketat**: Wajib lewat header `Authorization: Bearer <DEVICE_TOKEN>` (DILARANG mengirim token di query parameter URL agar tidak tercatat di access log proxy/Nginx/Caddy).
+- **Framing Kawat SSE**:
+  - `id: <event_uuid>` (dipakai klien pada header `Last-Event-ID` saat auto-reconnect)
+  - `event: <event_name>`
+  - `data: <single_line_json>`
+  - `retry: 3000`
+  - Heartbeat komentar `: keepalive\n\n` setiap **25 detik** agar koneksi melewati Nginx/Caddy/Tailscale tidak putus.
+
+| Event Name | Payload `data` JSON | Pemicu |
+|---|---|---|
+| `queue.created` | `{"queue_item_id":"...","target_device_id":"...","status":"scheduled"}` | Single/Batch membuat item baru |
+| `queue.updated` | `{"queue_item_id":"...","target_device_id":"...","status":"ready","version":2}` | Perubahan status, edit, atau reschedule |
+| `queue.deleted` | `{"queue_item_id":"...","target_device_id":"..."}` | Penghapusan antrean |
+| `batch.progress` | `{"batch_id":"...","processed_items":3,"succeeded_items":2,"failed_items":1,"status":"processing"}` | Setiap baris batch selesai diproses |
+| `batch.completed` | `{"batch_id":"...","total_items":10,"succeeded_items":9,"failed_items":1,"status":"partial_failed"}` | Seluruh baris batch selesai |
+| `log.created` | `{"log_id":"...","device_id":"...","status":"error","step_name":"ATTACH_PRODUCTS"}` | Log baru (memicu badge lonceng) |
+| `device.updated` | `{"device_id":"...","is_active":true}` | Pairing atau revoke perangkat |
+
+### 3.7. Matriks Keselarasan Tipe Lintas Lapisan (PostgreSQL ↔ Pydantic/OpenAPI ↔ Kotlin/Room)
+
+| Konsep Data | PostgreSQL (`Docs/03`) | Pydantic / OpenAPI (`openapi.yaml`) | Kotlin / Room (`android/`) |
+|---|---|---|---|
+| Primary / Foreign Keys | `UUID` | `string (format: uuid)` | `String` (UUID string) |
+| Nomor Urut Video | `BIGINT GENERATED ALWAYS AS IDENTITY` | `integer (format: int64)` | `Long` (`sequenceNumber`) |
+| Optimistic Version | `INTEGER` (`version`) | `integer` (`>= 1`) | `Int` (`version`) |
+| Timestamp Event | `TIMESTAMPTZ` | `string (date-time)` ISO-8601 (`+07:00` / UTC) | `String` ISO-8601 / `Instant` (`Long` epochMs di Room index) |
+| Jam Window Harian | `TIME` (`window_start_time`) | `string` (`"HH:MM:SS"` / `"HH:MM"`) | `String` (`"HH:mm"`) / `LocalTime` |
+| Array Hashtags | `TEXT[]` | `array<string>` | `List<String>` (Room `@TypeConverter` JSON) |
+| Status Antrean | `queue_status` enum | `QueueStatus` (`scheduled`, `downloading`, `ready`, `processing`, `completed`, `failed`, `cancelled`) | `@Serializable enum class QueueStatus` |
+| Status Batch / Item | `batch_status` / `batch_item_status` | `BatchStatus` / `BatchItemStatus` | `@Serializable enum class BatchStatus` / `BatchItemStatus` |
+| Status Log | `log_status` enum | `LogStatus` (`info`, `success`, `warning`, `error`) | `@Serializable enum class LogStatus` |
 
 ---
 

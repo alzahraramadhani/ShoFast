@@ -33,11 +33,12 @@ Sebelum menulis kode pada modul mana pun, baca dokumen spesifikasi terkait di ba
 3. **Arsitektur Sistem & Siklus File**: [`Docs/02_SYSTEM_ARCHITECTURE.md`](Docs/02_SYSTEM_ARCHITECTURE.md)
 4. **Skema Database & Migrasi PostgreSQL**: [`Docs/03_DATABASE_SCHEMA.md`](Docs/03_DATABASE_SCHEMA.md)
 5. **Spesifikasi Backend API, FFmpeg & Scheduler**: [`Docs/04_BACKEND_API_SPEC.md`](Docs/04_BACKEND_API_SPEC.md)
-6. **Mesin Accessibility Service Android**: [`Docs/05_ANDROID_ACCESSIBILITY_ENGINE.md`](Docs/05_ANDROID_ACCESSIBILITY_ENGINE.md)
-7. **Design System & Komponen Jetpack Compose**: [`Docs/06_UI_UX_DESIGN_SYSTEM.md`](Docs/06_UI_UX_DESIGN_SYSTEM.md)
-8. **Struktur Monorepo & Ringkasan Roadmap**: [`Docs/07_DEVELOPMENT_ROADMAP.md`](Docs/07_DEVELOPMENT_ROADMAP.md)
-9. **Ringkasan Perbedaan Desain Figma vs Spesifikasi Final**: [`Docs/08_FIGMA_VS_FINAL_SPEC_DIFF.md`](Docs/08_FIGMA_VS_FINAL_SPEC_DIFF.md)
-10. **Master Workflow Implementasi Bertahap (9 Fase / 40 Micro-Steps & 5-Gate Audit)**: [`Docs/09_IMPLEMENTATION_WORKFLOW.md`](Docs/09_IMPLEMENTATION_WORKFLOW.md)
+6. **Kontrak Resmi OpenAPI 3.1 (REST + SSE + Offline Sync)**: [`Docs/openapi.yaml`](Docs/openapi.yaml)
+7. **Mesin Accessibility Service Android**: [`Docs/05_ANDROID_ACCESSIBILITY_ENGINE.md`](Docs/05_ANDROID_ACCESSIBILITY_ENGINE.md)
+8. **Design System & Komponen Jetpack Compose**: [`Docs/06_UI_UX_DESIGN_SYSTEM.md`](Docs/06_UI_UX_DESIGN_SYSTEM.md)
+9. **Struktur Monorepo & Ringkasan Roadmap**: [`Docs/07_DEVELOPMENT_ROADMAP.md`](Docs/07_DEVELOPMENT_ROADMAP.md)
+10. **Ringkasan Perbedaan Desain Figma vs Spesifikasi Final**: [`Docs/08_FIGMA_VS_FINAL_SPEC_DIFF.md`](Docs/08_FIGMA_VS_FINAL_SPEC_DIFF.md)
+11. **Master Workflow Implementasi Bertahap (9 Fase / 40 Micro-Steps & 5-Gate Audit)**: [`Docs/09_IMPLEMENTATION_WORKFLOW.md`](Docs/09_IMPLEMENTATION_WORKFLOW.md)
 
 ---
 

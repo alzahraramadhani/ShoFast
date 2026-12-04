@@ -1,0 +1,1986 @@
+openapi: 3.1.0
+info:
+  title: ShoFast Single API
+  version: 1.0.0
+  description: >-
+    Canonical machine-readable REST and SSE contract for ShoFast (FastAPI Single API
+    backed by Managed PostgreSQL 16+ and synced with Samsung A53/A54 Android Room Offline Cache).
+servers:
+  - url: http://192.168.1.10:8000
+    description: Local Windows PC Docker (LAN / Tailscale)
+  - url: https://api.example.com
+    description: Production Linux VPS (HTTPS Reverse Proxy)
+
+tags:
+  - name: Health
+  - name: Devices
+  - name: Settings
+  - name: Media
+  - name: Shopee
+  - name: AI
+  - name: Queue
+  - name: Batch
+  - name: Sync
+  - name: Analytics
+  - name: Logs
+  - name: Events
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealthLiveness
+      summary: Liveness probe (public)
+      security: []
+      responses:
+        "200":
+          description: Service process is alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthLivenessResponse"
+
+  /health/ready:
+    get:
+      tags: [Health]
+      operationId: getHealthReadiness
+      summary: Readiness probe checking PostgreSQL connectivity (public, zero credential/version leak)
+      security: []
+      responses:
+        "200":
+          description: Service and database are ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthReadinessResponse"
+        "503":
+          description: Database unreachable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/devices/pair:
+    post:
+      tags: [Devices]
+      operationId: pairDevice
+      summary: Pair a new Android device (e.g., Samsung A53/A54) and issue a one-time 256-bit token
+      security:
+        - AdminBootstrapKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DevicePairRequest"
+      responses:
+        "201":
+          description: Device paired and default device_settings initialized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DevicePairResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimitedError"
+
+  /api/v1/devices:
+    get:
+      tags: [Devices]
+      operationId: listDevices
+      summary: List paired devices belonging to the owner (never returns token_hash)
+      security:
+        - DeviceBearerAuth: []
+      responses:
+        "200":
+          description: List of paired devices
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceListResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/devices/me:
+    get:
+      tags: [Devices]
+      operationId: getCurrentDevice
+      summary: Get current authenticated device profile and its device_settings
+      security:
+        - DeviceBearerAuth: []
+      responses:
+        "200":
+          description: Current device and settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CurrentDeviceResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/devices/{device_id}/revoke:
+    post:
+      tags: [Devices]
+      operationId: revokeDevice
+      summary: Revoke a paired device token (sets is_active = false)
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/DeviceIdPath"
+      responses:
+        "200":
+          description: Device revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenScopeError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/settings:
+    get:
+      tags: [Settings]
+      operationId: getDeviceSettings
+      summary: Get scheduling and anti-bot settings for target or current device
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/DeviceIdQueryOptional"
+      responses:
+        "200":
+          description: Device settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceSettingsResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenScopeError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    put:
+      tags: [Settings]
+      operationId: updateDeviceSettings
+      summary: Update scheduling and anti-bot settings for target or current device
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/DeviceIdQueryOptional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeviceSettingsUpdateRequest"
+      responses:
+        "200":
+          description: Updated device settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceSettingsResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenScopeError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/tiktok/fetch:
+    post:
+      tags: [Media]
+      operationId: fetchTikTokVideo
+      summary: Validate TikTok URL, download no-watermark MP4, run zero-drift FFmpeg anti-duplicate, and extract local thumbnail
+      security:
+        - DeviceBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TikTokFetchRequest"
+      responses:
+        "200":
+          description: Video processed and cached temporarily on backend
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TikTokFetchResponse"
+        "400":
+          $ref: "#/components/responses/InvalidUrlOrSsrfError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "502":
+          $ref: "#/components/responses/MediaProcessingError"
+        "504":
+          $ref: "#/components/responses/MediaTimeoutError"
+
+  /api/v1/thumbnails/{task_id}:
+    get:
+      tags: [Media]
+      operationId: getThumbnail
+      summary: Serve local WebP thumbnail (~25 KB) eliminating TikTok CDN URL expiry
+      security:
+        - DeviceBearerAuth: []
+        - SignedMediaExp: []
+          SignedMediaSig: []
+      parameters:
+        - $ref: "#/components/parameters/TaskIdPath"
+        - $ref: "#/components/parameters/SignedExpQueryOptional"
+        - $ref: "#/components/parameters/SignedSigQueryOptional"
+      responses:
+        "200":
+          description: WebP thumbnail image
+          content:
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/InvalidTaskIdError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/videos/download/{task_id}:
+    get:
+      tags: [Media]
+      operationId: downloadProcessedVideo
+      summary: Stream processed MP4 with HTTP Range (206 Partial Content) support
+      security:
+        - DeviceBearerAuth: []
+        - SignedMediaExp: []
+          SignedMediaSig: []
+      parameters:
+        - $ref: "#/components/parameters/TaskIdPath"
+        - $ref: "#/components/parameters/SignedExpQueryOptional"
+        - $ref: "#/components/parameters/SignedSigQueryOptional"
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
+            example: bytes=0-1048575
+      responses:
+        "200":
+          description: Full MP4 file stream
+          content:
+            video/mp4:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: Partial MP4 stream for resumable download or ExoPlayer seeking
+          content:
+            video/mp4:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/InvalidTaskIdError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/videos/cache/{task_id}:
+    delete:
+      tags: [Media]
+      operationId: deleteVideoCache
+      summary: Delete temporary MP4 cache on server after Android verifies SHA-256 pre-download
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TaskIdPath"
+      responses:
+        "204":
+          description: Cached MP4 removed (or already absent)
+        "400":
+          $ref: "#/components/responses/InvalidTaskIdError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/shopee/resolve-product:
+    post:
+      tags: [Shopee]
+      operationId: resolveShopeeProduct
+      summary: Safely resolve Shopee shortlink/canonical URL without touching private Shopee APIs
+      security:
+        - DeviceBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShopeeResolveRequest"
+      responses:
+        "200":
+          description: Resolved product metadata (with slug fallback on HTTP 403)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResolvedProduct"
+        "400":
+          $ref: "#/components/responses/InvalidUrlOrSsrfError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/ai/generate-caption:
+    post:
+      tags: [AI]
+      operationId: generateAiCaption
+      summary: Generate unique Shopee Video caption and hashtags via Gemini 2.5 Flash
+      security:
+        - DeviceBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiGenerateCaptionRequest"
+      responses:
+        "200":
+          description: Generated caption and hashtags
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiGenerateCaptionResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "502":
+          $ref: "#/components/responses/AiProviderError"
+
+  /api/v1/queue/single:
+    post:
+      tags: [Queue]
+      operationId: createSingleQueueItem
+      summary: Create a single scheduled or immediate queue item with 1 to 6 affiliate products
+      security:
+        - DeviceBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SingleQueueCreateRequest"
+      responses:
+        "201":
+          description: Queue item created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueItemResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenScopeError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/queue:
+    get:
+      tags: [Queue]
+      operationId: listQueueItems
+      summary: List queue items with optional device filter, tab status filter, and updated_since delta sync
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/DeviceIdQueryOptional"
+        - name: status
+          in: query
+          required: false
+          description: Optional comma-separated QueueStatus values
+          schema:
+            type: string
+            example: scheduled,downloading,ready
+        - name: updated_since
+          in: query
+          required: false
+          description: ISO-8601 timestamp for incremental Room delta sync
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Paginated queue items and tab counters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueListResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/queue/{queue_id}:
+    get:
+      tags: [Queue]
+      operationId: getQueueItem
+      summary: Fetch single queue item with attached products
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/QueueIdPath"
+      responses:
+        "200":
+          description: Queue item details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueItemResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    patch:
+      tags: [Queue]
+      operationId: updateQueueItem
+      summary: Edit a queue item using optimistic locking (expected_version)
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/QueueIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueueItemUpdateRequest"
+      responses:
+        "200":
+          description: Updated queue item
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueItemResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/VersionConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      tags: [Queue]
+      operationId: deleteQueueItem
+      summary: Delete queue item and purge associated server cache file
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/QueueIdPath"
+      responses:
+        "204":
+          description: Deleted
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/queue/{queue_id}/reschedule:
+    post:
+      tags: [Queue]
+      operationId: rescheduleQueueItem
+      summary: Reschedule queue item explicitly or via per-device Stratified Random Windowing (used by Overlay [Batal])
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/QueueIdPath"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueueRescheduleRequest"
+      responses:
+        "200":
+          description: Rescheduled queue item
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueItemResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/VersionConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/queue/{queue_id}/retry:
+    post:
+      tags: [Queue]
+      operationId: retryQueueItem
+      summary: Manually retry a failed or cancelled queue item
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/QueueIdPath"
+      responses:
+        "200":
+          description: Queue item reset for retry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueItemResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/queue/claim-next:
+    post:
+      tags: [Queue]
+      operationId: claimNextQueueItem
+      summary: Atomically claim next due item for the authenticated device using SELECT FOR UPDATE SKIP LOCKED
+      security:
+        - DeviceBearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueueClaimRequest"
+      responses:
+        "200":
+          description: Claimed queue item
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueItemResponse"
+        "204":
+          description: No claimable due item for this device
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/queue/{queue_id}/status:
+    patch:
+      tags: [Queue]
+      operationId: updateQueueItemStatus
+      summary: Transition queue item execution state with optimistic locking (expected_version)
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/QueueIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueueStatusUpdateRequest"
+      responses:
+        "200":
+          description: Status updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueItemResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/VersionConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/queue/batch:
+    post:
+      tags: [Batch]
+      operationId: createBatchJob
+      summary: Submit crash-recoverable async batch ingestion job (1 to 50 lines)
+      security:
+        - DeviceBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchCreateRequest"
+      responses:
+        "202":
+          description: Batch accepted for asynchronous background processing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchJobResponse"
+        "400":
+          $ref: "#/components/responses/InvalidUrlOrSsrfError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/queue/batch/{batch_id}:
+    get:
+      tags: [Batch]
+      operationId: getBatchJob
+      summary: Poll batch ingestion progress and per-line item results
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/BatchIdPath"
+      responses:
+        "200":
+          description: Batch job detail including per-line statuses
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchJobDetailResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/queue/batch/{batch_id}/retry-failed:
+    post:
+      tags: [Batch]
+      operationId: retryFailedBatchLines
+      summary: Retry only failed lines in an existing batch job
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/BatchIdPath"
+      responses:
+        "202":
+          description: Failed lines queued for retry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchJobResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/sync/offline-batch:
+    post:
+      tags: [Sync]
+      operationId: syncOfflineBatch
+      summary: Idempotent replay of Android Room PendingSync mutations after PC/VPS reconnection
+      security:
+        - DeviceBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OfflineSyncBatchRequest"
+      responses:
+        "200":
+          description: Per-mutation processing results (applied, duplicate_ignored, version_conflict, error)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfflineSyncBatchResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/analytics/today:
+    get:
+      tags: [Analytics]
+      operationId: getTodayAnalytics
+      summary: Get today posting productivity in Asia/Jakarta (WIB) timezone for target or current device
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/DeviceIdQueryOptional"
+      responses:
+        "200":
+          description: Today productivity summary in WIB
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductivityTodayResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/logs:
+    get:
+      tags: [Logs]
+      operationId: listAutomationLogs
+      summary: List automation logs and unread error count for notification bell
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/DeviceIdQueryOptional"
+        - name: queue_item_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: unread_only
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 30
+      responses:
+        "200":
+          description: Automation log entries and unread count
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AutomationLogListResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+    post:
+      tags: [Logs]
+      operationId: createAutomationLog
+      summary: Create an idempotent PII-redacted automation log entry
+      security:
+        - DeviceBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AutomationLogCreateRequest"
+      responses:
+        "201":
+          description: Log created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AutomationLogResponse"
+        "200":
+          description: Idempotent duplicate client_event_id already recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AutomationLogResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/logs/ack-read:
+    post:
+      tags: [Logs]
+      operationId: acknowledgeLogsRead
+      summary: Mark specific or all unread logs for the current device as read
+      security:
+        - DeviceBearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LogAckReadRequest"
+      responses:
+        "200":
+          description: Acknowledged count
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogAckReadResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/events/stream:
+    get:
+      tags: [Events]
+      operationId: streamRealtimeEvents
+      summary: Server-Sent Events (SSE) stream for live queue, batch, and log updates (Authorization header only)
+      security:
+        - DeviceBearerAuth: []
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Continuous SSE stream (text/event-stream)
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: >-
+                  Standard SSE frames with id, event (queue.created, queue.updated,
+                  queue.deleted, batch.progress, batch.completed, log.created, device.updated),
+                  data JSON payload, and 25s keepalive comments.
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+components:
+  securitySchemes:
+    DeviceBearerAuth:
+      type: http
+      scheme: bearer
+      description: 256-bit Device Token stored encrypted on Android and hashed (SHA-256) in devices.token_hash
+    AdminBootstrapKey:
+      type: apiKey
+      in: header
+      name: X-Admin-Bootstrap-Key
+      description: Bootstrap key from server .env used exclusively to pair devices
+    SignedMediaExp:
+      type: apiKey
+      in: query
+      name: exp
+      description: Unix expiry timestamp for short-lived HMAC signed media URL
+    SignedMediaSig:
+      type: apiKey
+      in: query
+      name: sig
+      description: Hex HMAC-SHA256 signature for short-lived media URL
+
+  parameters:
+    DeviceIdPath:
+      name: device_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    DeviceIdQueryOptional:
+      name: device_id
+      in: query
+      required: false
+      schema:
+        type: string
+        format: uuid
+    QueueIdPath:
+      name: queue_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    BatchIdPath:
+      name: batch_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TaskIdPath:
+      name: task_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[a-zA-Z0-9_-]{16,64}$"
+        description: High-entropy (>=128-bit) task identifier strictly validated against CWE-22
+    SignedExpQueryOptional:
+      name: exp
+      in: query
+      required: false
+      schema:
+        type: integer
+        format: int64
+    SignedSigQueryOptional:
+      name: sig
+      in: query
+      required: false
+      schema:
+        type: string
+        pattern: "^[a-fA-F0-9]{64}$"
+
+  responses:
+    UnauthorizedError:
+      description: Missing, invalid, expired, or revoked credentials
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ForbiddenScopeError:
+      description: Authenticated device is not allowed to act on target resource
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFoundError:
+      description: Requested resource was not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    InvalidUrlOrSsrfError:
+      description: URL rejected by domain allowlist or anti-SSRF IP check
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    InvalidTaskIdError:
+      description: Invalid task_id format
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    VersionConflictError:
+      description: Optimistic concurrency version conflict (client holds stale version)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ValidationError:
+      description: Request validation failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    RateLimitedError:
+      description: Too many requests
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    MediaProcessingError:
+      description: yt-dlp or FFmpeg processing failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    MediaTimeoutError:
+      description: FFmpeg or yt-dlp execution exceeded timeout
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    AiProviderError:
+      description: LLM provider failed or timed out
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    QueueStatus:
+      type: string
+      enum: [scheduled, downloading, ready, processing, completed, failed, cancelled]
+
+    BatchStatus:
+      type: string
+      enum: [pending, processing, completed, partial_failed, failed]
+
+    BatchItemStatus:
+      type: string
+      enum: [pending, processing, succeeded, failed]
+
+    LogStatus:
+      type: string
+      enum: [info, success, warning, error]
+
+    ErrorCode:
+      type: string
+      enum:
+        - UNAUTHORIZED
+        - DEVICE_REVOKED
+        - FORBIDDEN_DEVICE_SCOPE
+        - INVALID_MEDIA_SIGNATURE
+        - MEDIA_SIGNATURE_EXPIRED
+        - VALIDATION_ERROR
+        - INVALID_URL
+        - SSRF_BLOCKED
+        - PRODUCT_LIMIT_EXCEEDED
+        - BATCH_LINE_LIMIT_EXCEEDED
+        - WINDOW_INFEASIBLE
+        - NOT_FOUND
+        - TASK_ID_INVALID
+        - VERSION_CONFLICT
+        - CACHE_EXPIRED
+        - TIKTOK_FETCH_FAILED
+        - FFMPEG_TIMEOUT
+        - FFMPEG_FAILED
+        - AI_PROVIDER_ERROR
+        - RATE_LIMITED
+        - INTERNAL_ERROR
+
+    ErrorBody:
+      type: object
+      required: [code, message, request_id]
+      properties:
+        code:
+          $ref: "#/components/schemas/ErrorCode"
+        message:
+          type: string
+        details:
+          type: [object, "null"]
+          additionalProperties: true
+        request_id:
+          type: string
+          format: uuid
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+
+    HealthLivenessResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+
+    HealthReadinessResponse:
+      type: object
+      required: [status, database]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        database:
+          type: string
+          enum: [ok]
+
+    DevicePairRequest:
+      type: object
+      required: [device_name]
+      properties:
+        device_name:
+          type: string
+          minLength: 2
+          maxLength: 64
+          example: Samsung A53
+        shopee_account_label:
+          type: string
+          maxLength: 64
+          default: ""
+          example: Akun Utama A53
+        owner_display_name:
+          type: string
+          maxLength: 64
+          default: Owner
+
+    DeviceResponse:
+      type: object
+      required: [id, owner_id, device_name, shopee_account_label, is_active, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        owner_id:
+          type: string
+          format: uuid
+        device_name:
+          type: string
+        shopee_account_label:
+          type: string
+        is_active:
+          type: boolean
+        last_seen_at:
+          type: [string, "null"]
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    DevicePairResponse:
+      type: object
+      required: [device, device_token, settings]
+      properties:
+        device:
+          $ref: "#/components/schemas/DeviceResponse"
+        device_token:
+          type: string
+          description: Raw 256-bit token shown once on pairing; never retrievable again
+        settings:
+          $ref: "#/components/schemas/DeviceSettingsResponse"
+
+    DeviceListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeviceResponse"
+
+    CurrentDeviceResponse:
+      type: object
+      required: [device, settings]
+      properties:
+        device:
+          $ref: "#/components/schemas/DeviceResponse"
+        settings:
+          $ref: "#/components/schemas/DeviceSettingsResponse"
+
+    DeviceSettingsResponse:
+      type: object
+      required:
+        - id
+        - device_id
+        - window_start_time
+        - window_end_time
+        - daily_video_quota
+        - min_cooldown_minutes
+        - auto_retry_max
+        - cleanup_after_post
+        - default_ai_style
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        device_id:
+          type: string
+          format: uuid
+        window_start_time:
+          type: string
+          pattern: "^([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d)?$"
+          example: "09:00:00"
+        window_end_time:
+          type: string
+          pattern: "^([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d)?$"
+          example: "17:00:00"
+        daily_video_quota:
+          type: integer
+          minimum: 1
+          maximum: 30
+        min_cooldown_minutes:
+          type: integer
+          minimum: 15
+          maximum: 720
+        auto_retry_max:
+          type: integer
+          minimum: 0
+          maximum: 5
+        cleanup_after_post:
+          type: boolean
+        default_ai_style:
+          type: string
+          maxLength: 300
+        updated_at:
+          type: string
+          format: date-time
+
+    DeviceSettingsUpdateRequest:
+      type: object
+      properties:
+        window_start_time:
+          type: string
+          pattern: "^([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d)?$"
+        window_end_time:
+          type: string
+          pattern: "^([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d)?$"
+        daily_video_quota:
+          type: integer
+          minimum: 1
+          maximum: 30
+        min_cooldown_minutes:
+          type: integer
+          minimum: 15
+          maximum: 720
+        auto_retry_max:
+          type: integer
+          minimum: 0
+          maximum: 5
+        cleanup_after_post:
+          type: boolean
+        default_ai_style:
+          type: string
+          maxLength: 300
+
+    TikTokFetchRequest:
+      type: object
+      required: [tiktok_url]
+      properties:
+        tiktok_url:
+          type: string
+          format: uri
+          maxLength: 500
+        target_device_id:
+          type: [string, "null"]
+          format: uuid
+
+    TikTokFetchResponse:
+      type: object
+      required:
+        - task_id
+        - tiktok_video_id
+        - author
+        - title
+        - duration_sec
+        - size_bytes
+        - resolution
+        - is_duplicate_warning
+        - thumbnail_url
+        - download_url
+        - file_hash_sha256
+        - cache_expires_at
+      properties:
+        task_id:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{16,64}$"
+        tiktok_video_id:
+          type: string
+        author:
+          type: string
+        title:
+          type: string
+        duration_sec:
+          type: integer
+          minimum: 0
+        size_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        resolution:
+          type: string
+        is_duplicate_warning:
+          type: boolean
+        thumbnail_url:
+          type: string
+          format: uri
+        download_url:
+          type: string
+          format: uri
+        file_hash_sha256:
+          type: string
+          pattern: "^[a-fA-F0-9]{64}$"
+        cache_expires_at:
+          type: string
+          format: date-time
+
+    ShopeeResolveRequest:
+      type: object
+      required: [shopee_url]
+      properties:
+        shopee_url:
+          type: string
+          format: uri
+          maxLength: 500
+
+    ResolvedProduct:
+      type: object
+      required: [shopee_url, resolved_url, shop_id, item_id, product_name, resolution_source]
+      properties:
+        shopee_url:
+          type: string
+        resolved_url:
+          type: string
+        shop_id:
+          type: string
+        item_id:
+          type: string
+        product_name:
+          type: string
+          maxLength: 250
+        price:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+        original_price:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+        commission_rate:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 100
+        thumbnail_url:
+          type: [string, "null"]
+        resolution_source:
+          type: string
+          enum: [opengraph, slug_fallback]
+
+    QueueProductInput:
+      type: object
+      required: [shopee_url, product_name]
+      properties:
+        shopee_url:
+          type: string
+          maxLength: 500
+        resolved_url:
+          type: [string, "null"]
+          maxLength: 1000
+        shop_id:
+          type: [string, "null"]
+          maxLength: 64
+        item_id:
+          type: [string, "null"]
+          maxLength: 64
+        product_name:
+          type: string
+          minLength: 1
+          maxLength: 250
+        price:
+          type: [integer, "null"]
+          format: int64
+          default: 0
+        original_price:
+          type: [integer, "null"]
+          format: int64
+          default: 0
+        commission_rate:
+          type: [number, "null"]
+          default: 0
+        thumbnail_url:
+          type: [string, "null"]
+          maxLength: 1000
+
+    QueueProductResponse:
+      allOf:
+        - $ref: "#/components/schemas/QueueProductInput"
+        - type: object
+          required: [id, queue_item_id, sort_order, created_at]
+          properties:
+            id:
+              type: string
+              format: uuid
+            queue_item_id:
+              type: string
+              format: uuid
+            sort_order:
+              type: integer
+              minimum: 1
+              maximum: 6
+            created_at:
+              type: string
+              format: date-time
+
+    AiGenerateCaptionRequest:
+      type: object
+      required: [video_title, product_names]
+      properties:
+        keywords:
+          type: [string, "null"]
+          maxLength: 200
+        video_title:
+          type: string
+          minLength: 1
+          maxLength: 300
+        product_names:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+        style:
+          type: [string, "null"]
+          maxLength: 300
+
+    AiGenerateCaptionResponse:
+      type: object
+      required: [caption_text, hashtags]
+      properties:
+        caption_text:
+          type: string
+        hashtags:
+          type: array
+          minItems: 3
+          maxItems: 8
+          items:
+            type: string
+
+    SingleQueueCreateRequest:
+      type: object
+      required: [target_device_id, tiktok_url, video_title, backend_task_id, products]
+      properties:
+        target_device_id:
+          type: string
+          format: uuid
+        tiktok_url:
+          type: string
+          maxLength: 500
+        tiktok_video_id:
+          type: [string, "null"]
+          maxLength: 64
+        tiktok_author:
+          type: [string, "null"]
+          maxLength: 120
+        video_title:
+          type: string
+          minLength: 1
+          maxLength: 300
+        video_duration_sec:
+          type: integer
+          minimum: 0
+          default: 0
+        video_size_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          default: 0
+        backend_task_id:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{16,64}$"
+        file_hash_sha256:
+          type: [string, "null"]
+          pattern: "^[a-fA-F0-9]{64}$"
+        caption_text:
+          type: string
+          maxLength: 2200
+          default: ""
+        hashtags:
+          type: array
+          maxItems: 15
+          default: []
+          items:
+            type: string
+            maxLength: 64
+        is_immediate:
+          type: boolean
+          default: false
+        scheduled_at:
+          type: [string, "null"]
+          format: date-time
+          description: Required when is_immediate is false; server defaults to now when immediate
+        products:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items:
+            $ref: "#/components/schemas/QueueProductInput"
+
+    QueueItemResponse:
+      type: object
+      required:
+        - id
+        - sequence_number
+        - owner_id
+        - target_device_id
+        - tiktok_url
+        - video_title
+        - video_duration_sec
+        - video_size_bytes
+        - caption_text
+        - hashtags
+        - is_immediate
+        - scheduled_at
+        - status
+        - retry_count
+        - version
+        - products
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        sequence_number:
+          type: integer
+          format: int64
+        owner_id:
+          type: string
+          format: uuid
+        target_device_id:
+          type: string
+          format: uuid
+        batch_id:
+          type: [string, "null"]
+          format: uuid
+        tiktok_url:
+          type: string
+        tiktok_video_id:
+          type: [string, "null"]
+        tiktok_author:
+          type: [string, "null"]
+        video_title:
+          type: string
+        video_duration_sec:
+          type: integer
+        video_size_bytes:
+          type: integer
+          format: int64
+        thumbnail_task_id:
+          type: [string, "null"]
+        thumbnail_url:
+          type: [string, "null"]
+          format: uri
+        backend_task_id:
+          type: [string, "null"]
+        processed_download_url:
+          type: [string, "null"]
+          format: uri
+        local_file_path:
+          type: [string, "null"]
+        file_hash_sha256:
+          type: [string, "null"]
+        caption_text:
+          type: string
+        hashtags:
+          type: array
+          items:
+            type: string
+        is_immediate:
+          type: boolean
+        scheduled_at:
+          type: string
+          format: date-time
+        posted_at:
+          type: [string, "null"]
+          format: date-time
+        claim_expires_at:
+          type: [string, "null"]
+          format: date-time
+        cache_expires_at:
+          type: [string, "null"]
+          format: date-time
+        status:
+          $ref: "#/components/schemas/QueueStatus"
+        retry_count:
+          type: integer
+        version:
+          type: integer
+        error_message:
+          type: [string, "null"]
+        products:
+          type: array
+          items:
+            $ref: "#/components/schemas/QueueProductResponse"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    QueueTabCounts:
+      type: object
+      required: [scheduled, processing, completed, failed]
+      properties:
+        scheduled:
+          type: integer
+        processing:
+          type: integer
+        completed:
+          type: integer
+        failed:
+          type: integer
+
+    QueueListResponse:
+      type: object
+      required: [items, total, counts_by_tab, server_time]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/QueueItemResponse"
+        total:
+          type: integer
+        counts_by_tab:
+          $ref: "#/components/schemas/QueueTabCounts"
+        server_time:
+          type: string
+          format: date-time
+
+    QueueItemUpdateRequest:
+      type: object
+      required: [expected_version]
+      properties:
+        expected_version:
+          type: integer
+          minimum: 1
+        target_device_id:
+          type: [string, "null"]
+          format: uuid
+        tiktok_url:
+          type: [string, "null"]
+          maxLength: 500
+        backend_task_id:
+          type: [string, "null"]
+          pattern: "^[a-zA-Z0-9_-]{16,64}$"
+        file_hash_sha256:
+          type: [string, "null"]
+          pattern: "^[a-fA-F0-9]{64}$"
+        video_title:
+          type: [string, "null"]
+          maxLength: 300
+        caption_text:
+          type: [string, "null"]
+          maxLength: 2200
+        hashtags:
+          type: [array, "null"]
+          maxItems: 15
+          items:
+            type: string
+        scheduled_at:
+          type: [string, "null"]
+          format: date-time
+        products:
+          type: [array, "null"]
+          minItems: 1
+          maxItems: 6
+          items:
+            $ref: "#/components/schemas/QueueProductInput"
+
+    QueueRescheduleRequest:
+      type: object
+      properties:
+        expected_version:
+          type: [integer, "null"]
+          minimum: 1
+        scheduled_at:
+          type: [string, "null"]
+          format: date-time
+          description: If omitted, backend computes next safe random slot for target_device_id
+
+    QueueClaimRequest:
+      type: object
+      properties:
+        lease_seconds:
+          type: integer
+          minimum: 60
+          maximum: 900
+          default: 300
+
+    QueueStatusUpdateRequest:
+      type: object
+      required: [status, expected_version]
+      properties:
+        status:
+          $ref: "#/components/schemas/QueueStatus"
+        expected_version:
+          type: integer
+          minimum: 1
+        local_file_path:
+          type: [string, "null"]
+          maxLength: 500
+        posted_at:
+          type: [string, "null"]
+          format: date-time
+        scheduled_at:
+          type: [string, "null"]
+          format: date-time
+        retry_count:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 5
+        error_message:
+          type: [string, "null"]
+          maxLength: 1000
+
+    BatchCreateRequest:
+      type: object
+      required: [target_device_id, raw_lines, daily_quota, window_start, window_end]
+      properties:
+        target_device_id:
+          type: string
+          format: uuid
+        raw_lines:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: string
+            minLength: 10
+            maxLength: 2000
+        daily_quota:
+          type: integer
+          minimum: 1
+          maximum: 30
+        window_start:
+          type: string
+          pattern: "^([01]\\d|2[0-3]):[0-5]\\d$"
+          example: "09:00"
+        window_end:
+          type: string
+          pattern: "^([01]\\d|2[0-3]):[0-5]\\d$"
+          example: "17:00"
+        min_cooldown_minutes:
+          type: integer
+          minimum: 15
+          maximum: 720
+          default: 45
+        global_keywords:
+          type: [string, "null"]
+          maxLength: 200
+
+    BatchJobResponse:
+      type: object
+      required:
+        - id
+        - target_device_id
+        - total_items
+        - processed_items
+        - succeeded_items
+        - failed_items
+        - status
+        - daily_quota
+        - window_start
+        - window_end
+        - min_cooldown_minutes
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        target_device_id:
+          type: string
+          format: uuid
+        total_items:
+          type: integer
+        processed_items:
+          type: integer
+        succeeded_items:
+          type: integer
+        failed_items:
+          type: integer
+        status:
+          $ref: "#/components/schemas/BatchStatus"
+        daily_quota:
+          type: integer
+        window_start:
+          type: string
+        window_end:
+          type: string
+        min_cooldown_minutes:
+          type: integer
+        global_keywords:
+          type: [string, "null"]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    BatchJobItemResponse:
+      type: object
+      required: [id, batch_id, line_number, raw_line, status, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        batch_id:
+          type: string
+          format: uuid
+        line_number:
+          type: integer
+        raw_line:
+          type: string
+        status:
+          $ref: "#/components/schemas/BatchItemStatus"
+        queue_item_id:
+          type: [string, "null"]
+          format: uuid
+        error_message:
+          type: [string, "null"]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    BatchJobDetailResponse:
+      allOf:
+        - $ref: "#/components/schemas/BatchJobResponse"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/BatchJobItemResponse"
+
+    OfflineMutation:
+      type: object
+      required: [client_mutation_id, mutation_type, payload, occurred_at]
+      properties:
+        client_mutation_id:
+          type: string
+          format: uuid
+        mutation_type:
+          type: string
+          enum: [queue_status_update, queue_reschedule, log_create]
+        queue_item_id:
+          type: [string, "null"]
+          format: uuid
+        expected_version:
+          type: [integer, "null"]
+          minimum: 1
+        payload:
+          type: object
+          additionalProperties: true
+        occurred_at:
+          type: string
+          format: date-time
+
+    OfflineSyncBatchRequest:
+      type: object
+      required: [mutations]
+      properties:
+        mutations:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/OfflineMutation"
+
+    OfflineMutationResult:
+      type: object
+      required: [client_mutation_id, outcome]
+      properties:
+        client_mutation_id:
+          type: string
+          format: uuid
+        outcome:
+          type: string
+          enum: [applied, duplicate_ignored, version_conflict, error]
+        new_version:
+          type: [integer, "null"]
+        server_error_code:
+          type: [string, "null"]
+        message:
+          type: [string, "null"]
+
+    OfflineSyncBatchResponse:
+      type: object
+      required: [results, server_time]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/OfflineMutationResult"
+        server_time:
+          type: string
+          format: date-time
+
+    ProductivityTodayResponse:
+      type: object
+      required:
+        - target_device_id
+        - date_wib
+        - posted_today
+        - pending_queue
+        - failed_count
+        - success_rate_percent
+        - affiliate_carts_tagged_today
+      properties:
+        target_device_id:
+          type: string
+          format: uuid
+        date_wib:
+          type: string
+          format: date
+        posted_today:
+          type: integer
+        pending_queue:
+          type: integer
+        failed_count:
+          type: integer
+        success_rate_percent:
+          type: number
+        affiliate_carts_tagged_today:
+          type: integer
+
+    AutomationLogCreateRequest:
+      type: object
+      required: [client_event_id, step_name, status, message]
+      properties:
+        client_event_id:
+          type: string
+          format: uuid
+        queue_item_id:
+          type: [string, "null"]
+          format: uuid
+        step_name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        status:
+          $ref: "#/components/schemas/LogStatus"
+        message:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        debug_node_dump:
+          type: [string, "null"]
+          maxLength: 4096
+
+    AutomationLogResponse:
+      type: object
+      required: [id, step_name, status, message, is_read, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        client_event_id:
+          type: [string, "null"]
+          format: uuid
+        device_id:
+          type: [string, "null"]
+          format: uuid
+        queue_item_id:
+          type: [string, "null"]
+          format: uuid
+        step_name:
+          type: string
+        status:
+          $ref: "#/components/schemas/LogStatus"
+        message:
+          type: string
+        debug_node_dump:
+          type: [string, "null"]
+        is_read:
+          type: boolean
+        acknowledged_at:
+          type: [string, "null"]
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    AutomationLogListResponse:
+      type: object
+      required: [items, unread_error_count]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AutomationLogResponse"
+        unread_error_count:
+          type: integer
+
+    LogAckReadRequest:
+      type: object
+      properties:
+        log_ids:
+          type: [array, "null"]
+          items:
+            type: string
+            format: uuid
+
+    LogAckReadResponse:
+      type: object
+      required: [acknowledged_count]
+      properties:
+        acknowledged_count:
+          type: integer

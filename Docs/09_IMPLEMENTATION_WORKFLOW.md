@@ -104,11 +104,11 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: Memastikan S1–S10 dan larangan private API/scraping komisi Shopee tertulis tegas di semua dokumen terkait.
   - **Suggested Commit**: `docs(spec): align architecture to managed postgres and add granular workflow`
 
-- [ ] **Micro-Step `0.2` — Kunci Kontrak OpenAPI REST + SSE & Skema DDL Final**
-  - **Tujuan & File Target**: Mengunci spesifikasi skema JSON request/response seluruh endpoint (`auth_devices`, `settings`, `tiktok`, `shopee`, `ai`, `queue/single`, `queue/batch`, `queue/claim-next`, `videos/download`, `videos/cache`, `thumbnails`, `logs`, `events/stream` SSE) dan skema 8 tabel PostgreSQL di [`Docs/03`](./03_DATABASE_SCHEMA.md) & [`Docs/04`](./04_BACKEND_API_SPEC.md).
+- [x] **Micro-Step `0.2` — Kunci Kontrak OpenAPI REST + SSE & Skema DDL Final**
+  - **Tujuan & File Target**: Mengunci spesifikasi skema JSON request/response seluruh endpoint (`auth_devices`, `settings`, `tiktok`, `shopee`, `ai`, `queue/single`, `queue/batch`, `queue/claim-next`, `sync/offline-batch`, `videos/download`, `videos/cache`, `thumbnails`, `logs`, `events/stream` SSE) pada [`Docs/openapi.yaml`](./openapi.yaml) serta menyelaraskan skema 8 tabel PostgreSQL + *optimistic locking* (`version`, `claim_expires_at`, `cache_expires_at`, `client_event_id`) di [`Docs/03`](./03_DATABASE_SCHEMA.md) & [`Docs/04`](./04_BACKEND_API_SPEC.md).
   - **Pre-Flight Collision Risk**: Ketidakcocokan tipe field (UUID vs string, timestamp UTC vs ISO+07:00, enum `queue_status`) antara FastAPI Pydantic dengan Ktor/Room Kotlin nantinya.
-  - **Verification Gate**: Validasi konsistensi nama kolom DB ↔ Pydantic schemas ↔ Android DTO spec 100% identik.
-  - **Security & Anti-Bot Audit Gate**: Pastikan tidak ada endpoint debug tanpa auth, semua endpoint media memakai signed token + validasi `task_id`, dan tidak ada field sensitif yang tidak terenkripsi.
+  - **Verification Gate**: Validasi konsistensi nama kolom DB ↔ Pydantic schemas ↔ Android DTO spec 100% identik, validasi struktur `Docs/openapi.yaml` OpenAPI 3.1.0 tanpa dangling `$ref`.
+  - **Security & Anti-Bot Audit Gate**: Pastikan tidak ada endpoint debug tanpa auth, semua endpoint media memakai signed token + validasi `task_id`, SSE auth header-only, dan tidak ada endpoint internal Shopee / komisi.
   - **Suggested Commit**: `docs(spec): lock openapi rest sse contract and final postgres schema`
 
 - [ ] **Micro-Step `0.3` — Hardening CI/CD Workflows & Verifikasi Toolchain Lokal**
