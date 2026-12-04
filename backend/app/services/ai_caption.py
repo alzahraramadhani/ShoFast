@@ -17,7 +17,7 @@ from app.models.schemas import AiGenerateCaptionRequest, AiGenerateCaptionRespon
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 MAX_CAPTION_LENGTH = 600
 MIN_HASHTAGS = 3
 MAX_HASHTAGS = 8
@@ -229,7 +229,6 @@ class GeminiCaptionProvider:
                         "schema": schema_json,
                     },
                     generation_config={
-                        "temperature": 0.7,
                         "max_output_tokens": 512,
                     },
                     timeout=self.timeout_seconds,
