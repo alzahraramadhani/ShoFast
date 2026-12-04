@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime, time
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -150,3 +151,24 @@ class TikTokFetchResponse(BaseModel):
     download_url: str
     file_hash_sha256: str
     cache_expires_at: datetime
+
+
+class ShopeeResolveRequest(BaseModel):
+    """Request to safely resolve a Shopee shortlink or product URL."""
+
+    shopee_url: str = Field(min_length=10, max_length=500)
+
+
+class ResolvedProduct(BaseModel):
+    """Publicly extracted Shopee product metadata (OpenGraph or slug fallback)."""
+
+    shopee_url: str
+    resolved_url: str
+    shop_id: str
+    item_id: str
+    product_name: str = Field(max_length=250)
+    price: int | None = Field(default=None, ge=0)
+    original_price: int | None = Field(default=None, ge=0)
+    commission_rate: float | None = Field(default=None, ge=0, le=100)
+    thumbnail_url: str | None = None
+    resolution_source: Literal["opengraph", "slug_fallback"]

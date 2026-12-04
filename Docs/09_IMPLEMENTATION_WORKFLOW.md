@@ -189,7 +189,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: S4 tertutup 100%; `task_id` memakai minimal 128-bit acak (`uuid4().hex`).
   - **Suggested Commit**: `feat(backend): add range video streaming cache delete and ttl cleanup`
 
-- [ ] **Micro-Step `2.6` — `shopee_parser.py` (Safe Redirect Resolver & Slug Fallback)**
+- [x] **Micro-Step `2.6` — `shopee_parser.py` (Safe Redirect Resolver & Slug Fallback)**
   - **Tujuan & File Target**: Membuat `backend/app/services/shopee_parser.py`, `backend/app/routers/shopee.py` (`POST /api/v1/shopee/resolve-product`), dan `backend/tests/test_shopee_parser.py`.
   - **Pre-Flight Collision Risk**: HTTP 403 dari Cloudflare/Shopee pada IP tertentu tidak boleh membuat endpoint crash; format shortlink `s.shopee.co.id`/`shp.ee` maupun URL panjang `-i.{shop_id}.{item_id}` harus tertangani.
   - **Verification Gate**: `pytest` menguji URL kanonik, shortlink mock redirect, dan simulasi respons `403 Forbidden` (verifikasi fallback ekstraksi `product_name`, `shop_id`, `item_id` dari slug URL tetap sukses `200 OK`).
