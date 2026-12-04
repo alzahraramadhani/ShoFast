@@ -161,13 +161,21 @@ async def test_gemini_provider_graceful_fallback_on_rate_limit_and_timeout() -> 
         async def create(self, **_kwargs):
             raise TimeoutError("request timed out")
 
+    class _Unavailable503Interactions:
+        async def create(self, **_kwargs):
+            raise RuntimeError("503 UNAVAILABLE: high demand")
+
     req = AiGenerateCaptionRequest(
         keywords="skincare, moisturizer",
         video_title="Kulit auto lembap seharian",
         product_names=["Moisturizer Barrier 30g"],
     )
 
-    for interactions in (_RateLimitedInteractions(), _TimeoutInteractions()):
+    for interactions in (
+        _RateLimitedInteractions(),
+        _TimeoutInteractions(),
+        _Unavailable503Interactions(),
+    ):
         fake_client = SimpleNamespace(aio=SimpleNamespace(interactions=interactions))
         provider = GeminiCaptionProvider(
             api_key="AIzaSy" + "RateLimitKey00000000000000000000000",

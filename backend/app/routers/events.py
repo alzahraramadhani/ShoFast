@@ -128,10 +128,14 @@ async def _sse_event_generator(
     keepalive_seconds: float,
 ) -> AsyncIterator[str]:
     queue = event_bus.subscribe(owner_id)
+    # Capture replay snapshot synchronously right after subscribing (before first yield)
+    # so concurrent publishes cannot cause missed or duplicated delivery.
+    missed_events = event_bus.replay_since(owner_id, last_event_id)
+    replayed_ids = {ev.event_id for ev in missed_events}
     try:
         yield f"retry: {RETRY_MS}\n\n"
 
-        for missed in event_bus.replay_since(owner_id, last_event_id):
+        for missed in missed_events:
             yield missed.format_frame()
 
         while True:
@@ -139,6 +143,9 @@ async def _sse_event_generator(
                 break
             try:
                 evt = await asyncio.wait_for(queue.get(), timeout=keepalive_seconds)
+                if evt.event_id in replayed_ids:
+                    replayed_ids.discard(evt.event_id)
+                    continue
                 yield evt.format_frame()
             except TimeoutError:
                 yield ": keepalive\n\n"

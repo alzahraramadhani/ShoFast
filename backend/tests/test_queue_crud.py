@@ -604,3 +604,274 @@ async def test_live_wib_analytics_accuracy_across_midnight_boundary() -> None:
                 await s.commit()
                 break
         await dispose_engine()
+
+
+async def test_sse_replay_deduplicates_concurrent_publish() -> None:
+    """Verify Bug 8 fix: publishing between retry yield and loop never delivers duplicate frame."""
+    owner_id = uuid.uuid4()
+    ev1 = event_bus.publish(owner_id, "queue.created", {"seq": 1})
+    ev2 = event_bus.publish(owner_id, "queue.updated", {"seq": 2})
+
+    class _FakeReq:
+        def __init__(self) -> None:
+            self.checks = 0
+
+        async def is_disconnected(self) -> bool:
+            self.checks += 1
+            return self.checks > 2
+
+    gen = _sse_event_generator(
+        request=_FakeReq(),  # type: ignore[arg-type]
+        owner_id=owner_id,
+        last_event_id=ev1.event_id,
+        keepalive_seconds=0.02,
+    )
+    first_chunk = await anext(gen)
+    assert first_chunk == f"retry: {events_module.RETRY_MS}\n\n"
+    # Publish a live event after first yield while replay has not been consumed yet
+    ev3 = event_bus.publish(owner_id, "queue.updated", {"seq": 3})
+
+    rest = [chunk async for chunk in gen]
+    joined = "".join(rest)
+    assert joined.count(ev2.event_id) == 1
+    assert joined.count(ev3.event_id) == 1
+
+
+async def test_live_stale_lease_reclaim_state_guards_url_invalidation_and_cross_owner(
+    tmp_path: Path,
+) -> None:
+    """Verify stale claim lease recovery, state guards, URL media invalidation, & cross-owner."""
+    if os.getenv("GITHUB_ACTIONS") != "true" and not await check_database_ready():
+        await dispose_engine()
+        pytest.skip("Live postgres:16-alpine not reachable locally.")
+
+    from app.db.models import Device, DeviceSettings, Owner
+    from app.middleware.auth import generate_device_token, hash_device_token
+
+    app = create_app()
+    owner_a_id: str | None = None
+    owner_b_uuid: uuid.UUID | None = None
+    cache_dir = (tmp_path / "shofast_cache").resolve()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            owner_a_id, a53, a54 = await _pair_two_devices(client)
+            a53_id = a53["device"]["id"]
+            a53_hdr = {"Authorization": f"Bearer {a53['device_token']}"}
+            a54_hdr = {"Authorization": f"Bearer {a54['device_token']}"}
+
+            # Create a completely separate Owner B + Device B directly in PostgreSQL
+            raw_b_token = generate_device_token()
+            async for db_sess in get_db():
+                owner_b = Owner(display_name="Owner B")
+                db_sess.add(owner_b)
+                await db_sess.flush()
+                owner_b_uuid = owner_b.id
+                dev_b = Device(
+                    owner_id=owner_b.id,
+                    device_name="Samsung B99",
+                    shopee_account_label="Akun B",
+                    token_hash=hash_device_token(raw_b_token),
+                    is_active=True,
+                )
+                db_sess.add(dev_b)
+                await db_sess.flush()
+                db_sess.add(DeviceSettings(device_id=dev_b.id))
+                await db_sess.commit()
+                break
+            b_hdr = {"Authorization": f"Bearer {raw_b_token}"}
+
+            # 1. Blank video_title & >64-char hashtag rejected with 422
+            blank_title = _single_payload(a53_id)
+            blank_title["video_title"] = "    "
+            assert (
+                await client.post("/api/v1/queue/single", headers=a53_hdr, json=blank_title)
+            ).status_code == 422
+
+            long_tag = _single_payload(a53_id)
+            long_tag["hashtags"] = ["#" + "x" * 70]
+            assert (
+                await client.post("/api/v1/queue/single", headers=a53_hdr, json=long_tag)
+            ).status_code == 422
+
+            # 2. Create immediate item with cached MP4
+            old_tid = generate_task_id()
+            (cache_dir / f"{old_tid}.mp4").write_bytes(b"old-video-bytes")
+            created = await client.post(
+                "/api/v1/queue/single",
+                headers=a53_hdr,
+                json=_single_payload(a53_id, task_id=old_tid, is_immediate=True),
+            )
+            assert created.status_code == 201
+            q_id = created.json()["id"]
+
+            # 3. PATCH tiktok_url WITHOUT new backend_task_id must clear stale media & purge old MP4
+            url_only_patch = await client.patch(
+                f"/api/v1/queue/{q_id}",
+                headers=a53_hdr,
+                json={
+                    "expected_version": 1,
+                    "tiktok_url": "https://www.tiktok.com/@creator/video/7400000000000099999",
+                },
+            )
+            assert url_only_patch.status_code == 200
+            patched = url_only_patch.json()
+            assert patched["backend_task_id"] is None
+            assert patched["thumbnail_task_id"] is None
+            assert patched["processed_download_url"] is None
+            assert patched["file_hash_sha256"] is None
+            assert patched["tiktok_video_id"] is None
+            assert not (cache_dir / f"{old_tid}.mp4").exists()
+
+            # 4. Retry on a SCHEDULED item must be rejected (only failed/cancelled allowed)
+            bad_retry = await client.post(f"/api/v1/queue/{q_id}/retry", headers=a53_hdr)
+            assert bad_retry.status_code == 422
+            assert bad_retry.json()["error"]["code"] == "VALIDATION_ERROR"
+
+            # 5. Claim item -> expire lease in DB -> A54 still blocked, A53 reclaims atomically!
+            claimed = await client.post("/api/v1/queue/claim-next", headers=a53_hdr)
+            assert claimed.status_code == 200
+            assert claimed.json()["id"] == q_id
+            assert claimed.json()["status"] == "processing"
+
+            # Second claim before lease expiry returns 204
+            second_claim = await client.post("/api/v1/queue/claim-next", headers=a53_hdr)
+            assert second_claim.status_code == 204
+
+            # Force claim_expires_at into the past to simulate crashed Android executor
+            async for db_sess in get_db():
+                await db_sess.execute(
+                    text(
+                        "UPDATE public.queue_items "
+                        "SET claim_expires_at = NOW() - INTERVAL '2 minutes' "
+                        "WHERE id = :qid"
+                    ),
+                    {"qid": uuid.UUID(q_id)},
+                )
+                await db_sess.commit()
+                break
+
+            # A54 STILL cannot reclaim A53's expired lease
+            a54_reclaim = await client.post("/api/v1/queue/claim-next", headers=a54_hdr)
+            assert a54_reclaim.status_code == 204
+            # A53 atomically reclaims its expired lease
+            reclaimed = await client.post("/api/v1/queue/claim-next", headers=a53_hdr)
+            assert reclaimed.status_code == 200
+            assert reclaimed.json()["id"] == q_id
+            ver = reclaimed.json()["version"]
+
+            # 6. Mark COMPLETED -> /reschedule and /retry MUST reject to prevent duplicate posts!
+            done = await client.patch(
+                f"/api/v1/queue/{q_id}/status",
+                headers=a53_hdr,
+                json={"status": "completed", "expected_version": ver},
+            )
+            assert done.status_code == 200
+            done_ver = done.json()["version"]
+
+            resched_completed = await client.post(
+                f"/api/v1/queue/{q_id}/reschedule",
+                headers=a53_hdr,
+                json={"expected_version": done_ver},
+            )
+            assert resched_completed.status_code == 422
+            retry_completed = await client.post(f"/api/v1/queue/{q_id}/retry", headers=a53_hdr)
+            assert retry_completed.status_code == 422
+
+            # 7. Cross-owner isolation: Owner B must receive 403 on ALL Owner A resources
+            assert (await client.get(f"/api/v1/queue/{q_id}", headers=b_hdr)).status_code == 403
+            assert (
+                await client.patch(
+                    f"/api/v1/queue/{q_id}",
+                    headers=b_hdr,
+                    json={"expected_version": done_ver, "caption_text": "hijack"},
+                )
+            ).status_code == 403
+            assert (
+                await client.delete(f"/api/v1/queue/{q_id}", headers=b_hdr)
+            ).status_code == 403
+            assert (
+                await client.post(f"/api/v1/queue/{q_id}/reschedule", headers=b_hdr)
+            ).status_code == 403
+            assert (
+                await client.post(f"/api/v1/queue/{q_id}/retry", headers=b_hdr)
+            ).status_code == 403
+            assert (
+                await client.patch(
+                    f"/api/v1/queue/{q_id}/status",
+                    headers=b_hdr,
+                    json={"status": "failed", "expected_version": done_ver},
+                )
+            ).status_code == 403
+            assert (
+                await client.get(f"/api/v1/analytics/today?device_id={a53_id}", headers=b_hdr)
+            ).status_code == 403
+
+            # Owner B cannot attach offline log_create to Owner A's queue_item_id
+            sub_a = event_bus.subscribe(uuid.UUID(owner_a_id))
+            b_sync = await client.post(
+                "/api/v1/sync/offline-batch",
+                headers=b_hdr,
+                json={
+                    "mutations": [
+                        {
+                            "client_mutation_id": str(uuid.uuid4()),
+                            "mutation_type": "log_create",
+                            "queue_item_id": q_id,
+                            "payload": {
+                                "step_name": "SPOOF",
+                                "status": "error",
+                                "message": "Cross-owner probe",
+                            },
+                            "occurred_at": datetime.now(UTC).isoformat(),
+                        }
+                    ]
+                },
+            )
+            assert b_sync.status_code == 200
+            b_res = b_sync.json()["results"][0]
+            assert b_res["outcome"] == "error"
+            assert b_res["server_error_code"] == "FORBIDDEN_DEVICE_SCOPE"
+            assert sub_a.empty()
+
+            # Owner A's own offline log_create DOES publish log.created SSE event
+            a_sync = await client.post(
+                "/api/v1/sync/offline-batch",
+                headers=a53_hdr,
+                json={
+                    "mutations": [
+                        {
+                            "client_mutation_id": str(uuid.uuid4()),
+                            "mutation_type": "log_create",
+                            "queue_item_id": q_id,
+                            "payload": {
+                                "step_name": "OFFLINE_DONE",
+                                "status": "success",
+                                "message": "Synced offline log",
+                            },
+                            "occurred_at": datetime.now(UTC).isoformat(),
+                        }
+                    ]
+                },
+            )
+            assert a_sync.status_code == 200
+            assert a_sync.json()["results"][0]["outcome"] == "applied"
+            sse_ev = sub_a.get_nowait()
+            assert sse_ev.event_name == "log.created"
+            assert sse_ev.data["step_name"] == "OFFLINE_DONE"
+    finally:
+        async for s in get_db():
+            if owner_a_id is not None:
+                await s.execute(
+                    text("DELETE FROM public.owners WHERE id = :oid"),
+                    {"oid": uuid.UUID(owner_a_id)},
+                )
+            if owner_b_uuid is not None:
+                await s.execute(
+                    text("DELETE FROM public.owners WHERE id = :oid"),
+                    {"oid": owner_b_uuid},
+                )
+            await s.commit()
+            break
+        await dispose_engine()

@@ -8,7 +8,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -72,6 +72,41 @@ def _get_device_schedule_lock(device_id: uuid.UUID) -> asyncio.Lock:
         lock = asyncio.Lock()
         _device_schedule_locks[device_id] = lock
     return lock
+
+
+async def fetch_occupied_slots_for_device(
+    db: AsyncSession,
+    target_device_id: uuid.UUID,
+    *,
+    exclude_queue_id: uuid.UUID | None = None,
+    now_utc: datetime | None = None,
+) -> list[datetime]:
+    """Return active scheduled_at + recent COMPLETED timestamps for quota/cooldown checks.
+
+    Including recent COMPLETED posts (via COALESCE(posted_at, scheduled_at)) ensures
+    that daily_video_quota and min_cooldown_minutes are never exceeded when videos
+    have already been posted earlier on the same WIB calendar day.
+    """
+    current_utc = now_utc or datetime.now(UTC)
+    completed_cutoff = current_utc - timedelta(days=2)
+
+    active_stmt = select(QueueItem.scheduled_at).where(
+        QueueItem.target_device_id == target_device_id,
+        QueueItem.status.in_(ACTIVE_SCHEDULE_STATUSES),
+    )
+    completed_ts = func.coalesce(QueueItem.posted_at, QueueItem.scheduled_at)
+    completed_stmt = select(completed_ts).where(
+        QueueItem.target_device_id == target_device_id,
+        QueueItem.status == QueueStatus.COMPLETED,
+        completed_ts >= completed_cutoff,
+    )
+    if exclude_queue_id is not None:
+        active_stmt = active_stmt.where(QueueItem.id != exclude_queue_id)
+        completed_stmt = completed_stmt.where(QueueItem.id != exclude_queue_id)
+
+    active_slots = list((await db.execute(active_stmt)).scalars().all())
+    completed_slots = list((await db.execute(completed_stmt)).scalars().all())
+    return active_slots + completed_slots
 
 
 @dataclass(slots=True)
@@ -178,8 +213,6 @@ def _ensure_unique_caption(
 async def _refresh_batch_counters(
     db: AsyncSession,
     batch_id: uuid.UUID,
-    *,
-    finalize: bool = False,
 ) -> tuple[BatchJob, bool]:
     """Recalculate batch_jobs counters & status directly from persisted batch_job_items."""
     batch = (
@@ -207,7 +240,7 @@ async def _refresh_batch_counters(
     batch.processed_items = processed
     batch.updated_at = datetime.now(UTC)
 
-    is_done = finalize or (pending == 0 and processing == 0)
+    is_done = pending == 0 and processing == 0
     if is_done:
         if failed == 0 and succeeded > 0:
             batch.status = BatchStatus.COMPLETED
@@ -257,6 +290,8 @@ async def _process_single_batch_item(
             await db.commit()
 
         raw_file_to_cleanup: Path | None = None
+        created_mp4_path: Path | None = None
+        created_thumb_path: Path | None = None
         try:
             tiktok_url, product_urls = parse_batch_line(raw_line)
 
@@ -277,22 +312,35 @@ async def _process_single_batch_item(
                     input_path=downloaded.raw_file_path,
                     output_path=final_mp4_path,
                 )
-                await deps.extract_thumb(
+                created_mp4_path = processed.output_path
+                thumb_res = await deps.extract_thumb(
                     video_path=processed.output_path,
                     thumbnail_dir=cache_dir / "thumbnails",
                     task_id=downloaded.task_id,
                 )
+                if isinstance(thumb_res, Path):
+                    created_thumb_path = thumb_res
+                elif hasattr(thumb_res, "thumbnail_path") and isinstance(
+                    thumb_res.thumbnail_path, Path
+                ):
+                    created_thumb_path = thumb_res.thumbnail_path
             finally:
                 if raw_file_to_cleanup is not None:
                     raw_file_to_cleanup.unlink(missing_ok=True)
                     raw_file_to_cleanup = None
 
-            # Generate unique AI caption per line (graceful fallback if AI key absent/transient)
-            product_names = [p.product_name for p in resolved_products]
-            style_hint = f"{default_ai_style} (variasi unik #{line_number})"
+            # Normalize upstream metadata to AiGenerateCaptionRequest schema bounds
+            safe_title = (downloaded.title or "").strip()[:300] or "Video Shopee Affiliate"
+            product_names = [
+                (p.product_name.strip()[:200] or "Produk Shopee") for p in resolved_products
+            ]
+            suffix = f" (variasi unik #{line_number})"
+            style_budget = max(0, 300 - len(suffix))
+            base_style = (default_ai_style or "").strip()[:style_budget]
+            style_hint = f"{base_style}{suffix}".strip()[:300]
             caption_req = AiGenerateCaptionRequest(
-                keywords=global_keywords,
-                video_title=downloaded.title,
+                keywords=global_keywords[:200] if global_keywords else None,
+                video_title=safe_title,
                 product_names=product_names,
                 style=style_hint,
             )
@@ -319,17 +367,11 @@ async def _process_single_batch_item(
             device_lock = _get_device_schedule_lock(target_device_id)
             async with device_lock:
                 async with session_factory() as db:
-                    existing_slots = list(
-                        (
-                            await db.execute(
-                                select(QueueItem.scheduled_at).where(
-                                    QueueItem.target_device_id == target_device_id,
-                                    QueueItem.status.in_(ACTIVE_SCHEDULE_STATUSES),
-                                )
-                            )
-                        )
-                        .scalars()
-                        .all()
+                    now_utc = datetime.now(UTC)
+                    existing_slots = await fetch_occupied_slots_for_device(
+                        db,
+                        target_device_id,
+                        now_utc=now_utc,
                     )
                     slot = generate_random_window_slots(
                         item_count=1,
@@ -340,7 +382,6 @@ async def _process_single_batch_item(
                         min_cooldown_minutes=min_cooldown_minutes,
                     )[0]
 
-                    now_utc = datetime.now(UTC)
                     signed_download = build_signed_media_url(
                         settings.base_public_url, downloaded.task_id, "video"
                     )
@@ -351,7 +392,7 @@ async def _process_single_batch_item(
                         tiktok_url=tiktok_url,
                         tiktok_video_id=downloaded.tiktok_video_id,
                         tiktok_author=downloaded.author,
-                        video_title=downloaded.title,
+                        video_title=safe_title,
                         video_duration_sec=downloaded.duration_sec,
                         video_size_bytes=processed.size_bytes,
                         thumbnail_task_id=downloaded.task_id,
@@ -403,6 +444,8 @@ async def _process_single_batch_item(
                     )
                     await db.commit()
                     created_queue_id = queue_item.id
+                    created_mp4_path = None
+                    created_thumb_path = None
 
             event_bus.publish(
                 owner_id,
@@ -414,8 +457,9 @@ async def _process_single_batch_item(
                 },
             )
         except Exception as exc:
-            if raw_file_to_cleanup is not None:
-                raw_file_to_cleanup.unlink(missing_ok=True)
+            for orphan in (raw_file_to_cleanup, created_mp4_path, created_thumb_path):
+                if orphan is not None:
+                    orphan.unlink(missing_ok=True)
             safe_error = _sanitize_error_message(exc)
             logger.warning(
                 "Batch %s line %d failed safely: %s",
@@ -434,9 +478,14 @@ async def _process_single_batch_item(
                     )
                 )
                 await db.commit()
+        except BaseException:
+            for orphan in (raw_file_to_cleanup, created_mp4_path, created_thumb_path):
+                if orphan is not None:
+                    orphan.unlink(missing_ok=True)
+            raise
 
         async with session_factory() as db:
-            batch_snapshot, _ = await _refresh_batch_counters(db, batch_id, finalize=False)
+            batch_snapshot, _ = await _refresh_batch_counters(db, batch_id)
             event_bus.publish(
                 owner_id,
                 "batch.progress",
@@ -521,44 +570,61 @@ async def process_batch_job(
     caption_lock = asyncio.Lock()
     semaphore = asyncio.Semaphore(max(1, max_concurrent))
 
-    tasks = [
-        asyncio.create_task(
-            _process_single_batch_item(
-                batch_id=batch_id,
-                item_id=item_id,
-                owner_id=owner_id,
-                target_device_id=target_device_id,
-                daily_quota=daily_quota,
-                window_start=window_start,
-                window_end=window_end,
-                min_cooldown_minutes=min_cooldown_minutes,
-                global_keywords=global_keywords,
-                default_ai_style=default_ai_style,
-                used_captions=used_captions,
-                caption_lock=caption_lock,
-                semaphore=semaphore,
-                session_factory=factory,
-                deps=active_deps,
+    while pending_items:
+        tasks = [
+            asyncio.create_task(
+                _process_single_batch_item(
+                    batch_id=batch_id,
+                    item_id=item_id,
+                    owner_id=owner_id,
+                    target_device_id=target_device_id,
+                    daily_quota=daily_quota,
+                    window_start=window_start,
+                    window_end=window_end,
+                    min_cooldown_minutes=min_cooldown_minutes,
+                    global_keywords=global_keywords,
+                    default_ai_style=default_ai_style,
+                    used_captions=used_captions,
+                    caption_lock=caption_lock,
+                    semaphore=semaphore,
+                    session_factory=factory,
+                    deps=active_deps,
+                )
             )
-        )
-        for item_id in pending_items
-    ]
-    if tasks:
+            for item_id in pending_items
+        ]
         await asyncio.gather(*tasks)
 
+        async with factory() as db:
+            pending_items = list(
+                (
+                    await db.execute(
+                        select(BatchJobItem.id)
+                        .where(
+                            BatchJobItem.batch_id == batch_id,
+                            BatchJobItem.status == BatchItemStatus.PENDING,
+                        )
+                        .order_by(BatchJobItem.line_number.asc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+
     async with factory() as db:
-        final_batch, _ = await _refresh_batch_counters(db, batch_id, finalize=True)
-        event_bus.publish(
-            owner_id,
-            "batch.completed",
-            {
-                "batch_id": str(final_batch.id),
-                "total_items": final_batch.total_items,
-                "succeeded_items": final_batch.succeeded_items,
-                "failed_items": final_batch.failed_items,
-                "status": final_batch.status.value,
-            },
-        )
+        final_batch, is_done = await _refresh_batch_counters(db, batch_id)
+        if is_done:
+            event_bus.publish(
+                owner_id,
+                "batch.completed",
+                {
+                    "batch_id": str(final_batch.id),
+                    "total_items": final_batch.total_items,
+                    "succeeded_items": final_batch.succeeded_items,
+                    "failed_items": final_batch.failed_items,
+                    "status": final_batch.status.value,
+                },
+            )
         return final_batch
 
 

@@ -54,7 +54,11 @@ from app.models.schemas import (
 from app.routers.events import event_bus
 from app.routers.logs import redact_node_dump
 from app.routers.settings import resolve_target_device
-from app.services.batch_worker import MAX_BATCH_LINES, schedule_batch_processing
+from app.services.batch_worker import (
+    MAX_BATCH_LINES,
+    fetch_occupied_slots_for_device,
+    schedule_batch_processing,
+)
 from app.services.media_cache import compute_dynamic_cache_expiry, delete_cached_video
 from app.services.media_signer import build_signed_media_url
 from app.services.scheduler import (
@@ -273,13 +277,13 @@ async def _compute_next_random_slot_for_device(
             status_code=404,
         )
 
-    existing_stmt = select(QueueItem.scheduled_at).where(
-        QueueItem.target_device_id == target_device_id,
-        QueueItem.status.in_(ACTIVE_SCHEDULE_STATUSES),
+    now_utc = to_wib(now_wib).astimezone(UTC) if now_wib is not None else datetime.now(UTC)
+    existing_timestamps = await fetch_occupied_slots_for_device(
+        db,
+        target_device_id,
+        exclude_queue_id=exclude_queue_id,
+        now_utc=now_utc,
     )
-    if exclude_queue_id is not None:
-        existing_stmt = existing_stmt.where(QueueItem.id != exclude_queue_id)
-    existing_timestamps = list((await db.execute(existing_stmt)).scalars().all())
 
     try:
         slots = generate_random_window_slots(
@@ -742,6 +746,30 @@ async def retry_failed_batch_lines(
             status_code=403,
         )
 
+    active_items_count = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(BatchJobItem)
+                .where(
+                    BatchJobItem.batch_id == batch_id,
+                    BatchJobItem.status.in_(
+                        (BatchItemStatus.PENDING, BatchItemStatus.PROCESSING)
+                    ),
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+    if active_items_count > 0 or batch.status in (BatchStatus.PENDING, BatchStatus.PROCESSING):
+        raise AppError(
+            code=ErrorCode.VERSION_CONFLICT,
+            message=(
+                "Batch job is still in progress; wait until completion before retrying."
+            ),
+            status_code=409,
+        )
+
     now_utc = datetime.now(UTC)
     failed_items = list(
         (
@@ -824,9 +852,11 @@ async def update_queue_item(
         item.target_device_id = new_target.id
         media_invalidated = True
 
+    tiktok_url_changed = False
     if body.tiktok_url is not None and body.tiktok_url.strip() != item.tiktok_url:
         validate_url_syntax_and_host(body.tiktok_url, "tiktok")
         item.tiktok_url = body.tiktok_url.strip()
+        tiktok_url_changed = True
         media_invalidated = True
 
     if body.backend_task_id is not None and body.backend_task_id != item.backend_task_id:
@@ -836,6 +866,15 @@ async def update_queue_item(
             get_settings().base_public_url, body.backend_task_id, "video"
         )
         media_invalidated = True
+    elif tiktok_url_changed and body.backend_task_id is None:
+        # New TikTok URL supplied without a freshly fetched task_id: clear stale media links
+        # so Android never downloads the old video's MP4 for the updated TikTok URL.
+        item.backend_task_id = None
+        item.thumbnail_task_id = None
+        item.processed_download_url = None
+        item.tiktok_video_id = None
+        if body.file_hash_sha256 is None:
+            item.file_hash_sha256 = None
 
     if body.file_hash_sha256 is not None:
         item.file_hash_sha256 = body.file_hash_sha256
@@ -942,6 +981,13 @@ async def reschedule_queue_item(
     item = await _load_queue_item(db, queue_id, for_update=True)
     _assert_owner_scope(item, current_device)
 
+    if item.status == QueueStatus.COMPLETED:
+        raise AppError(
+            code=ErrorCode.VALIDATION_ERROR,
+            message="Completed queue items cannot be rescheduled.",
+            status_code=422,
+        )
+
     if body is not None and body.expected_version is not None:
         _assert_expected_version(item, body.expected_version)
 
@@ -987,6 +1033,14 @@ async def retry_queue_item(
     """Manually reset a failed or cancelled queue item back into active queue."""
     item = await _load_queue_item(db, queue_id, for_update=True)
     _assert_owner_scope(item, current_device)
+
+    if item.status not in (QueueStatus.FAILED, QueueStatus.CANCELLED):
+        raise AppError(
+            code=ErrorCode.VALIDATION_ERROR,
+            message="Only failed or cancelled queue items can be retried.",
+            status_code=422,
+            details={"current_status": item.status.value},
+        )
 
     now_utc = datetime.now(UTC)
     if item.scheduled_at < now_utc:
@@ -1044,6 +1098,9 @@ async def update_queue_item_status(
         item.claim_expires_at = None
         if "error_message" not in fields_set:
             item.error_message = None
+    elif body.status == QueueStatus.PROCESSING:
+        if item.claim_expires_at is None or item.claim_expires_at <= now_utc:
+            item.claim_expires_at = now_utc + timedelta(seconds=300)
     elif body.status in (QueueStatus.FAILED, QueueStatus.CANCELLED):
         item.claim_expires_at = None
     elif body.status in (QueueStatus.SCHEDULED, QueueStatus.READY, QueueStatus.DOWNLOADING):
@@ -1182,6 +1239,12 @@ async def sync_offline_batch(
                     )
                 ).scalar_one_or_none()
                 if existing_log is not None:
+                    if existing_log.device_id != current_device_id:
+                        raise AppError(
+                            code=ErrorCode.FORBIDDEN_DEVICE_SCOPE,
+                            message="client_event_id belongs to another device.",
+                            status_code=403,
+                        )
                     results.append(
                         OfflineMutationResult(
                             client_mutation_id=mutation.client_mutation_id,
@@ -1190,6 +1253,15 @@ async def sync_offline_batch(
                         )
                     )
                     continue
+
+                if mutation.queue_item_id is not None:
+                    linked_item = await _load_queue_item(db, mutation.queue_item_id)
+                    if linked_item.owner_id != current_owner_id:
+                        raise AppError(
+                            code=ErrorCode.FORBIDDEN_DEVICE_SCOPE,
+                            message="Queue item belongs to another owner.",
+                            status_code=403,
+                        )
 
                 log_entry = AutomationLog(
                     client_event_id=client_event_id,
@@ -1202,6 +1274,17 @@ async def sync_offline_batch(
                 )
                 db.add(log_entry)
                 await db.commit()
+                await db.refresh(log_entry)
+                event_bus.publish(
+                    current_owner_id,
+                    "log.created",
+                    {
+                        "log_id": str(log_entry.id),
+                        "device_id": str(current_device_id),
+                        "status": log_entry.status.value,
+                        "step_name": log_entry.step_name,
+                    },
+                )
                 results.append(
                     OfflineMutationResult(
                         client_mutation_id=mutation.client_mutation_id,
@@ -1258,7 +1341,14 @@ async def sync_offline_batch(
                     "retry_count" in mutation.payload
                     and mutation.payload["retry_count"] is not None
                 ):
-                    item.retry_count = int(mutation.payload["retry_count"])
+                    retry_val = int(mutation.payload["retry_count"])
+                    if not (0 <= retry_val <= 5):
+                        raise AppError(
+                            code=ErrorCode.VALIDATION_ERROR,
+                            message="retry_count must be between 0 and 5.",
+                            status_code=422,
+                        )
+                    item.retry_count = retry_val
                 if "error_message" in mutation.payload:
                     item.error_message = mutation.payload["error_message"]
                 if new_status == QueueStatus.COMPLETED:
@@ -1269,8 +1359,23 @@ async def sync_offline_batch(
                         else to_wib(mutation.occurred_at)
                     )
                     item.claim_expires_at = None
+                elif new_status == QueueStatus.PROCESSING:
+                    if item.claim_expires_at is None or item.claim_expires_at <= now_utc:
+                        item.claim_expires_at = now_utc + timedelta(seconds=300)
                 elif new_status in (QueueStatus.FAILED, QueueStatus.CANCELLED):
                     item.claim_expires_at = None
+                elif new_status in (
+                    QueueStatus.SCHEDULED,
+                    QueueStatus.READY,
+                    QueueStatus.DOWNLOADING,
+                ):
+                    item.claim_expires_at = None
+                    raw_sched_update = mutation.payload.get("scheduled_at")
+                    if isinstance(raw_sched_update, str):
+                        item.scheduled_at = to_wib(datetime.fromisoformat(raw_sched_update))
+                        item.cache_expires_at = compute_dynamic_cache_expiry(
+                            item.scheduled_at, now=now_utc
+                        )
                 item.updated_at = now_utc
                 await db.commit()
                 await db.refresh(item)
@@ -1292,6 +1397,12 @@ async def sync_offline_batch(
                     )
                 )
             elif mutation.mutation_type == "queue_reschedule":
+                if item.status == QueueStatus.COMPLETED:
+                    raise AppError(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        message="Completed queue items cannot be rescheduled.",
+                        status_code=422,
+                    )
                 raw_sched = mutation.payload.get("scheduled_at")
                 if isinstance(raw_sched, str):
                     new_slot = to_wib(datetime.fromisoformat(raw_sched))

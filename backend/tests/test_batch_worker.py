@@ -477,3 +477,178 @@ async def test_live_batch_crash_recovery_and_retry_failed_lines(monkeypatch) -> 
                 await s.commit()
                 break
         await dispose_engine()
+
+
+async def test_live_batch_long_metadata_orphan_cleanup_completed_quota_and_active_retry_guard(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    """Regression tests: long metadata, orphan cleanup, COMPLETED quota, active retry guard."""
+    if os.getenv("GITHUB_ACTIONS") != "true" and not await check_database_ready():
+        await dispose_engine()
+        pytest.skip("Live postgres:16-alpine not reachable locally.")
+
+    triggered: list[uuid.UUID] = []
+    monkeypatch.setattr(queue_router_module, "_trigger_batch_worker", triggered.append)
+
+    app = create_app()
+    owner_id: str | None = None
+    cache_dir = (tmp_path / "shofast_cache").resolve()
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            owner_id, dev_id, token = await _pair_device(client)
+            hdr = {"Authorization": f"Bearer {token}"}
+
+            # 1. Set max-length default_ai_style (300 chars) on device_settings
+            put_set = await client.put(
+                "/api/v1/settings",
+                headers=hdr,
+                json={"default_ai_style": "S" * 300},
+            )
+            assert put_set.status_code == 200
+
+            # 2. Record 1 COMPLETED video posted today so daily_quota=1 must spill to tomorrow
+            from datetime import UTC, datetime
+
+            from app.services.scheduler import WIB
+
+            now_wib = datetime.now(WIB)
+            completed_seed = await client.post(
+                "/api/v1/queue/single",
+                headers=hdr,
+                json={
+                    "target_device_id": dev_id,
+                    "tiktok_url": "https://www.tiktok.com/@u/video/7900001",
+                    "video_title": "Already Posted Today",
+                    "backend_task_id": generate_task_id(),
+                    "is_immediate": True,
+                    "products": [
+                        {
+                            "shopee_url": "https://shopee.co.id/Seed-i.1.1",
+                            "product_name": "Seed Prod",
+                        }
+                    ],
+                },
+            )
+            assert completed_seed.status_code == 201
+            seed_id = completed_seed.json()["id"]
+            mark_done = await client.patch(
+                f"/api/v1/queue/{seed_id}/status",
+                headers=hdr,
+                json={
+                    "status": "completed",
+                    "expected_version": 1,
+                    "posted_at": now_wib.isoformat(),
+                },
+            )
+            assert mark_done.status_code == 200
+
+            # 3. Create 2-line batch with daily_quota=1
+            batch_res = await client.post(
+                "/api/v1/queue/batch",
+                headers=hdr,
+                json={
+                    "target_device_id": dev_id,
+                    "raw_lines": [
+                        "https://www.tiktok.com/@u/video/7900010 | https://shopee.co.id/Long-i.1.10",
+                        "https://www.tiktok.com/@u/video/7900011 | https://shopee.co.id/Fail-i.1.11",
+                    ],
+                    "daily_quota": 1,
+                    "window_start": "00:05",
+                    "window_end": "23:55",
+                    "min_cooldown_minutes": 45,
+                },
+            )
+            assert batch_res.status_code == 202
+            batch_id = uuid.UUID(batch_res.json()["id"])
+
+            # 4. retry-failed MUST reject with 409 while batch is still pending/processing
+            premature_retry = await client.post(
+                f"/api/v1/queue/batch/{batch_id}/retry-failed",
+                headers=hdr,
+            )
+            assert premature_retry.status_code == 409
+            assert premature_retry.json()["error"]["code"] == "VERSION_CONFLICT"
+
+            # 5. Process: line 1 has blank title + 240-char product_name; line 2 fails post-FFmpeg
+            base_deps = _make_mock_deps()
+
+            async def _long_meta_download(url: str, *, cache_dir: Path | None = None, **_kw):
+                res = await base_deps.download_video(url, cache_dir=cache_dir)
+                if "7900010" in url:
+                    return TikTokDownloadResult(
+                        task_id=res.task_id,
+                        tiktok_video_id=res.tiktok_video_id,
+                        author=res.author,
+                        title="   ",  # Blank title must not crash AiGenerateCaptionRequest
+                        duration_sec=res.duration_sec,
+                        size_bytes=res.size_bytes,
+                        resolution=res.resolution,
+                        raw_file_path=res.raw_file_path,
+                        file_hash_sha256=res.file_hash_sha256,
+                    )
+                return res
+
+            async def _long_name_resolve(url: str, **_kw):
+                return ResolvedProduct(
+                    shopee_url=url,
+                    resolved_url=url,
+                    shop_id="1001",
+                    item_id="10",
+                    product_name="P" * 240,  # Legal 240-char ResolvedProduct (>200 AI limit)
+                    price=50000,
+                    original_price=90000,
+                    commission_rate=9.5,
+                    resolution_source="slug_fallback",
+                )
+
+            created_failed_tid: list[str] = []
+
+            async def _failing_thumb(video_path: Path, thumbnail_dir: Path, task_id: str, **_kw):
+                if len(created_failed_tid) == 0 and video_path.exists():
+                    # Check if this belongs to line 2 by inspecting written bytes
+                    if b"7900011" in video_path.read_bytes():
+                        created_failed_tid.append(task_id)
+                        raise RuntimeError("Simulated post-FFmpeg thumbnail extraction crash")
+                return await base_deps.extract_thumb(
+                    video_path=video_path,
+                    thumbnail_dir=thumbnail_dir,
+                    task_id=task_id,
+                )
+
+            deps = BatchWorkerDeps(
+                download_video=_long_meta_download,
+                process_video=base_deps.process_video,
+                extract_thumb=_failing_thumb,
+                resolve_product=_long_name_resolve,
+                generate_ai_caption=base_deps.generate_ai_caption,
+            )
+            await process_batch_job(batch_id, deps=deps, max_concurrent=1)
+
+            detail = (await client.get(f"/api/v1/queue/batch/{batch_id}", headers=hdr)).json()
+            assert detail["status"] == "partial_failed"
+            assert detail["succeeded_items"] == 1
+            assert detail["failed_items"] == 1
+
+            # Orphan MP4 for failed line 2 must have been cleaned up on disk!
+            assert len(created_failed_tid) == 1
+            assert not (cache_dir / f"{created_failed_tid[0]}.mp4").exists()
+
+            # Line 1's scheduled slot MUST spill to tomorrow (> today WIB) because today's
+            # COMPLETED item already consumed daily_quota=1!
+            q_id_1 = detail["items"][0]["queue_item_id"]
+            assert q_id_1 is not None
+            q_item_1 = (await client.get(f"/api/v1/queue/{q_id_1}", headers=hdr)).json()
+            sched_wib = datetime.fromisoformat(q_item_1["scheduled_at"]).astimezone(WIB)
+            assert sched_wib.date() > datetime.now(UTC).astimezone(WIB).date()
+    finally:
+        if owner_id is not None:
+            async for s in get_db():
+                await s.execute(
+                    text("DELETE FROM public.owners WHERE id = :oid"),
+                    {"oid": uuid.UUID(owner_id)},
+                )
+                await s.commit()
+                break
+        await dispose_engine()

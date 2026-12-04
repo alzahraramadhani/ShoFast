@@ -1,5 +1,6 @@
 """Modular AI caption generator using Gemini Interactions API with strict JSON schema."""
 
+import asyncio
 import json
 import logging
 import re
@@ -173,6 +174,8 @@ def _is_transient_rate_limit_or_timeout(exc: Exception) -> bool:
     msg = str(exc).lower()
     transient_markers = (
         "429",
+        "503",
+        "unavailable",
         "resource_exhausted",
         "rate limit",
         "ratelimit",
@@ -214,21 +217,24 @@ class GeminiCaptionProvider:
 
         try:
             client = self._client_factory(self.api_key)
-            interaction = await client.aio.interactions.create(
-                model=self.model,
-                input=user_input,
-                system_instruction=system_instruction,
-                store=False,
-                response_format={
-                    "type": "text",
-                    "mime_type": "application/json",
-                    "schema": schema_json,
-                },
-                generation_config={
-                    "temperature": 0.7,
-                    "max_output_tokens": 512,
-                },
-                timeout=self.timeout_seconds,
+            interaction = await asyncio.wait_for(
+                client.aio.interactions.create(
+                    model=self.model,
+                    input=user_input,
+                    system_instruction=system_instruction,
+                    store=False,
+                    response_format={
+                        "type": "text",
+                        "mime_type": "application/json",
+                        "schema": schema_json,
+                    },
+                    generation_config={
+                        "temperature": 0.7,
+                        "max_output_tokens": 512,
+                    },
+                    timeout=self.timeout_seconds,
+                ),
+                timeout=self.timeout_seconds + 2.0,
             )
             raw_output = (getattr(interaction, "output_text", None) or "").strip()
             if not raw_output:

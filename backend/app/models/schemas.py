@@ -263,6 +263,24 @@ class SingleQueueCreateRequest(BaseModel):
     scheduled_at: datetime | None = None
     products: list[QueueProductInput] = Field(min_length=1)
 
+    @field_validator("video_title")
+    @classmethod
+    def validate_single_video_title(cls, value: str) -> str:
+        """Reject whitespace-only video_title values."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("video_title must not be blank")
+        return cleaned
+
+    @field_validator("hashtags")
+    @classmethod
+    def validate_single_hashtags(cls, items: list[str]) -> list[str]:
+        """Enforce OpenAPI maxLength=64 per hashtag item."""
+        for tag in items:
+            if len(tag) > 64:
+                raise ValueError("Each hashtag must be at most 64 characters")
+        return items
+
 
 class QueueItemResponse(BaseModel):
     """Full queue item payload returned to Android Queue, Studio, and Home screens."""
@@ -333,6 +351,17 @@ class QueueItemUpdateRequest(BaseModel):
     hashtags: list[str] | None = Field(default=None, max_length=15)
     scheduled_at: datetime | None = None
     products: list[QueueProductInput] | None = Field(default=None, min_length=1)
+
+    @field_validator("hashtags")
+    @classmethod
+    def validate_update_hashtags(cls, items: list[str] | None) -> list[str] | None:
+        """Enforce OpenAPI maxLength=64 per hashtag item when provided."""
+        if items is None:
+            return None
+        for tag in items:
+            if len(tag) > 64:
+                raise ValueError("Each hashtag must be at most 64 characters")
+        return items
 
 
 class QueueRescheduleRequest(BaseModel):

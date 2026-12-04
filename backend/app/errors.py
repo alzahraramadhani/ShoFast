@@ -6,6 +6,7 @@ from enum import StrEnum
 from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -102,12 +103,13 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def handle_validation_error(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        safe_errors = jsonable_encoder(exc.errors(), custom_encoder={BaseException: str})
         return JSONResponse(
             status_code=422,
             content=build_error_payload(
                 code=ErrorCode.VALIDATION_ERROR,
                 message="Request validation failed.",
-                details={"errors": exc.errors()},
+                details={"errors": safe_errors},
                 request_id=_current_request_id(request),
             ),
         )
