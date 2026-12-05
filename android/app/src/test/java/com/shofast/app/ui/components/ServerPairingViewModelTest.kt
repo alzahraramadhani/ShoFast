@@ -27,14 +27,17 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -244,6 +247,50 @@ class ServerPairingViewModelTest {
         assertNull(vm.uiState.value.errorMessage)
         assertTrue(vm.uiState.value.isPaired)
         assertEquals("Samsung A54", vm.uiState.value.pairedDeviceName)
+    }
+
+    @Test
+    fun clearPairingDuringInFlightRequestCancelsCleanlyWithoutErrorBanner() = runBlocking {
+        val requestStarted = CompletableDeferred<Unit>()
+        val holdInFlight = CompletableDeferred<Unit>()
+        val vm = buildViewModel { request ->
+            when (request.url.encodedPath) {
+                "/health/ready" -> {
+                    requestStarted.complete(Unit)
+                    holdInFlight.await()
+                    respond(
+                        content = """{"status":"ready","database":"connected"}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+
+                else -> error("Unexpected path: ${request.url.encodedPath}")
+            }
+        }
+
+        vm.onServerUrlChanged("http://192.168.1.10:8000")
+        vm.onDeviceTokenChanged("shofast_inflight_cancel_token_0123456789")
+        vm.testAndSavePairing()
+
+        withTimeout(5_000L) {
+            requestStarted.await()
+        }
+        assertTrue(vm.uiState.value.isTesting)
+
+        vm.clearPairing()
+        yield()
+        delay(50L)
+
+        val state = vm.uiState.value
+        assertFalse(state.isTesting)
+        assertFalse(state.isPaired)
+        assertNull(state.errorMessage)
+        assertEquals("", state.serverUrl)
+        assertEquals("", state.deviceToken)
+        assertNotNull(state.statusMessage)
+        assertTrue(state.statusMessage!!.contains("dihapus"))
+        assertFalse(prefs.isPaired())
     }
 
     private fun buildViewModel(

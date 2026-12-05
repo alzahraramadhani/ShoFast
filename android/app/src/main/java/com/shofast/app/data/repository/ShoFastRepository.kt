@@ -1,5 +1,6 @@
 package com.shofast.app.data.repository
 
+import com.shofast.app.data.local.CanonicalTimestamp
 import com.shofast.app.data.local.DeviceSettingsDao
 import com.shofast.app.data.local.DeviceSettingsEntity
 import com.shofast.app.data.local.LogDao
@@ -20,6 +21,7 @@ import com.shofast.app.data.remote.dto.QueueProductResponseDto
 import com.shofast.app.data.security.LogRedactor
 import com.shofast.app.data.security.SecurePrefsManager
 import com.shofast.app.domain.scheduler.LocalRandomRescheduler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flatMapLatest
@@ -29,11 +31,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
-import java.time.Instant
 import java.time.LocalTime
-import java.time.OffsetDateTime
 import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -169,8 +168,8 @@ class ShoFastRepository @Inject constructor(
             nowWib = nowWib,
         )
 
-        val isoScheduledAt = newSlotWib.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-        val nowIso = Instant.now().toString()
+        val isoScheduledAt = CanonicalTimestamp.formatUtc(newSlotWib.toInstant())
+        val nowIso = CanonicalTimestamp.nowUtc()
         val preservedStatus = if (!item.localFilePath.isNullOrBlank()) "ready" else "scheduled"
 
         queueDao.updateScheduleLocally(
@@ -209,7 +208,8 @@ class ShoFastRepository @Inject constructor(
     ) {
         val current = queueDao.getQueueWithProducts(queueId)?.item
             ?: throw IllegalArgumentException("Antrean $queueId tidak ditemukan di cache lokal.")
-        val nowIso = Instant.now().toString()
+        val nowIso = CanonicalTimestamp.nowUtc()
+        val normalizedPostedAt = CanonicalTimestamp.normalizeNullableToUtc(postedAtIso)
         val safeError = errorMessage?.let { LogRedactor.redact(it) }
 
         queueDao.updateStatusLocally(
@@ -217,7 +217,7 @@ class ShoFastRepository @Inject constructor(
             status = newStatus,
             newVersion = current.version,
             localFilePath = localFilePath,
-            postedAt = postedAtIso,
+            postedAt = normalizedPostedAt,
             errorMessage = safeError,
             updatedAt = nowIso,
         )
@@ -225,7 +225,7 @@ class ShoFastRepository @Inject constructor(
         val payload = buildJsonObject {
             put("status", newStatus)
             if (localFilePath != null) put("local_file_path", localFilePath)
-            if (postedAtIso != null) put("posted_at", postedAtIso)
+            if (normalizedPostedAt != null) put("posted_at", normalizedPostedAt)
             if (safeError != null) put("error_message", safeError)
         }
         pendingSyncDao.enqueue(
@@ -251,7 +251,7 @@ class ShoFastRepository @Inject constructor(
         debugNodeDump: String? = null,
     ): LogEntity {
         val eventId = UUID.randomUUID().toString()
-        val nowIso = Instant.now().toString()
+        val nowIso = CanonicalTimestamp.nowUtc()
         val redactedMsg = LogRedactor.redact(message).take(1000)
         val redactedDump = debugNodeDump?.let { LogRedactor.redact(it).take(4096) }
 
@@ -418,6 +418,8 @@ class ShoFastRepository @Inject constructor(
                     fresh.toEntity(existing?.localFilePath, existing?.localThumbnailPath),
                     fresh.products.map { it.toEntity() },
                 )
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (_: Exception) {
                 // Keep Room intact; next full sync will converge
             }
@@ -441,11 +443,7 @@ class ShoFastRepository @Inject constructor(
     }
 
     private fun parseZonedDateTimeOrNull(raw: String): ZonedDateTime? =
-        try {
-            OffsetDateTime.parse(raw).atZoneSameInstant(LocalRandomRescheduler.WIB_ZONE)
-        } catch (_: Exception) {
-            null
-        }
+        CanonicalTimestamp.parseToZoneOrNull(raw, LocalRandomRescheduler.WIB_ZONE)
 
     companion object {
         const val MUTATION_QUEUE_STATUS_UPDATE = "queue_status_update"
@@ -480,16 +478,16 @@ fun QueueItemResponseDto.toEntity(
     captionText = captionText,
     hashtags = hashtags,
     isImmediate = isImmediate,
-    scheduledAt = scheduledAt,
-    postedAt = postedAt,
-    claimExpiresAt = claimExpiresAt,
-    cacheExpiresAt = cacheExpiresAt,
+    scheduledAt = CanonicalTimestamp.normalizeToUtc(scheduledAt),
+    postedAt = CanonicalTimestamp.normalizeNullableToUtc(postedAt),
+    claimExpiresAt = CanonicalTimestamp.normalizeNullableToUtc(claimExpiresAt),
+    cacheExpiresAt = CanonicalTimestamp.normalizeNullableToUtc(cacheExpiresAt),
     status = status,
     retryCount = retryCount,
     version = version,
     errorMessage = errorMessage,
-    createdAt = createdAt,
-    updatedAt = updatedAt,
+    createdAt = CanonicalTimestamp.normalizeToUtc(createdAt),
+    updatedAt = CanonicalTimestamp.normalizeToUtc(updatedAt),
 )
 
 fun QueueProductResponseDto.toEntity(): ProductEntity = ProductEntity(
@@ -505,7 +503,7 @@ fun QueueProductResponseDto.toEntity(): ProductEntity = ProductEntity(
     commissionRate = commissionRate ?: 0.0,
     thumbnailUrl = thumbnailUrl,
     sortOrder = sortOrder,
-    createdAt = createdAt,
+    createdAt = CanonicalTimestamp.normalizeToUtc(createdAt),
 )
 
 fun DeviceSettingsResponseDto.toEntity(): DeviceSettingsEntity = DeviceSettingsEntity(
@@ -518,7 +516,7 @@ fun DeviceSettingsResponseDto.toEntity(): DeviceSettingsEntity = DeviceSettingsE
     autoRetryMax = autoRetryMax,
     cleanupAfterPost = cleanupAfterPost,
     defaultAiStyle = defaultAiStyle,
-    updatedAt = updatedAt,
+    updatedAt = CanonicalTimestamp.normalizeToUtc(updatedAt),
 )
 
 fun AutomationLogResponseDto.toEntity(): LogEntity = LogEntity(
@@ -531,6 +529,6 @@ fun AutomationLogResponseDto.toEntity(): LogEntity = LogEntity(
     message = message,
     debugNodeDump = debugNodeDump,
     isRead = isRead,
-    acknowledgedAt = acknowledgedAt,
-    createdAt = createdAt,
+    acknowledgedAt = CanonicalTimestamp.normalizeNullableToUtc(acknowledgedAt),
+    createdAt = CanonicalTimestamp.normalizeToUtc(createdAt),
 )

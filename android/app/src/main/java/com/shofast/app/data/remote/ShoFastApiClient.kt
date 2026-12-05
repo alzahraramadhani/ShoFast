@@ -526,6 +526,8 @@ class ShoFastApiClient @Inject constructor(
     private suspend fun buildApiException(response: HttpResponse): ShoFastApiException {
         val bodySnippet = try {
             response.bodyAsText().take(400)
+        } catch (ex: CancellationException) {
+            throw ex
         } catch (_: Exception) {
             ""
         }

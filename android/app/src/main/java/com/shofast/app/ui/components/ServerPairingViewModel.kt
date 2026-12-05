@@ -12,7 +12,9 @@ import com.shofast.app.data.security.ServerTransportMode
 import com.shofast.app.data.security.ServerUrlValidationResult
 import com.shofast.app.data.security.ServerUrlValidator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -163,6 +165,7 @@ class ServerPairingViewModel @Inject constructor(
                     tokenOverride = cleanedToken,
                     strictHttpsOnly = snapshot.strictHttpsOnly,
                 )
+                ensureActive()
 
                 securePrefs.savePairingConfig(
                     serverBaseUrl = normalizedUrl,
@@ -196,6 +199,8 @@ class ServerPairingViewModel @Inject constructor(
                         errorMessage = null,
                     )
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: ShoFastApiException) {
                 val friendly = when (ex.statusCode) {
                     401 -> "Device Token ditolak atau sudah di-revoke (HTTP 401)."

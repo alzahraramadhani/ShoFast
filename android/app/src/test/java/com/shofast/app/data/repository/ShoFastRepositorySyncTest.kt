@@ -8,6 +8,7 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
+import com.shofast.app.data.local.CanonicalTimestamp
 import com.shofast.app.data.local.DeviceSettingsEntity
 import com.shofast.app.data.local.ProductEntity
 import com.shofast.app.data.local.QueueEntity
@@ -458,6 +459,177 @@ class ShoFastRepositorySyncTest {
 
         prefs.clearAll()
         assertTrue(flow.first().isEmpty())
+    }
+
+    @Test
+    fun observeNextScheduledOrdersLocallyRescheduledWibSlotBeforeLaterServerUtcItem() = runTest {
+        // Window 10:25–10:35 WIB (dailyQuota=1) guarantees local reschedule lands around ~10:30 WIB
+        // (03:25–03:35 UTC), which is earlier than the server UTC slot 04:00:00Z (11:00 WIB).
+        db.deviceSettingsDao().upsert(
+            DeviceSettingsEntity(
+                deviceId = deviceA53,
+                settingsId = "set-a53",
+                windowStartTime = "10:25:00",
+                windowEndTime = "10:35:00",
+                dailyVideoQuota = 1,
+                minCooldownMinutes = 45,
+                updatedAt = "2026-12-05T01:00:00.000000Z",
+            ),
+        )
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-wib-resched",
+                seq = 40L,
+                deviceId = deviceA53,
+                scheduledAt = "2026-12-05T02:00:00.000000Z", // 09:00 WIB
+                localFilePath = "/staging/wib.mp4",
+                status = "ready",
+                version = 1,
+            ),
+        )
+
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/queue", request.url.encodedPath)
+            respond(
+                content = """
+                    {
+                      "items": [
+                        {
+                          "id": "q-utc-later",
+                          "sequence_number": 41,
+                          "owner_id": "owner-1",
+                          "target_device_id": "$deviceA53",
+                          "tiktok_url": "https://vt.tiktok.com/q-utc-later",
+                          "video_title": "Server 11:00 WIB (04:00Z)",
+                          "video_duration_sec": 20,
+                          "video_size_bytes": 1024,
+                          "caption_text": "cap",
+                          "hashtags": [],
+                          "is_immediate": false,
+                          "scheduled_at": "2026-12-05T04:00:00Z",
+                          "status": "scheduled",
+                          "retry_count": 0,
+                          "version": 1,
+                          "products": [],
+                          "created_at": "2026-12-05T04:00:00Z",
+                          "updated_at": "2026-12-05T04:00:00.123Z"
+                        }
+                      ],
+                      "total": 1,
+                      "counts_by_tab": {"scheduled": 1, "processing": 0, "completed": 0, "failed": 0},
+                      "server_time": "2026-12-05T03:00:00Z"
+                    }
+                """.trimIndent(),
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        }
+        val repo = createRepository(engine)
+
+        // Locally reschedule q-wib-resched to ~10:30 WIB (03:25..03:35 UTC)
+        val nowWib = ZonedDateTime.of(2026, 12, 5, 9, 30, 0, 0, LocalRandomRescheduler.WIB_ZONE)
+        val newSlotWib = repo.rescheduleLocallyOnOverlayCancel("q-wib-resched", nowWib = nowWib)
+        assertEquals(10, newSlotWib.hour)
+        assertTrue(newSlotWib.minute in 25..35)
+
+        // Sync server item scheduled at 04:00:00Z (11:00 WIB)
+        repo.refreshQueueFromServer(deviceId = deviceA53)
+
+        val canonicalPattern = Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$")
+        val reschedEntity = db.queueDao().getQueueWithProducts("q-wib-resched")!!.item
+        val serverEntity = db.queueDao().getQueueWithProducts("q-utc-later")!!.item
+        assertTrue("Expected canonical UTC format: ${reschedEntity.scheduledAt}", canonicalPattern.matches(reschedEntity.scheduledAt))
+        assertEquals("2026-12-05T04:00:00.000000Z", serverEntity.scheduledAt)
+        assertEquals("2026-12-05T04:00:00.000000Z", serverEntity.createdAt)
+        assertEquals("2026-12-05T04:00:00.123000Z", serverEntity.updatedAt)
+
+        // Regression assertion: 10:30 WIB (03:30 UTC) MUST sort BEFORE 04:00:00Z (11:00 WIB)
+        val nextFromDao = db.queueDao().observeNextScheduledForDevice(deviceA53).first()
+        assertNotNull(nextFromDao)
+        assertEquals("q-wib-resched", nextFromDao!!.item.id)
+
+        val nextFromRepo = repo.observeNextScheduledForCurrentDevice().first()
+        assertNotNull(nextFromRepo)
+        assertEquals("q-wib-resched", nextFromRepo!!.item.id)
+
+        val orderedIds = repo.observeCurrentDeviceQueue().first().map { it.item.id }
+        assertEquals(listOf("q-wib-resched", "q-utc-later"), orderedIds)
+
+        val pending = db.pendingSyncDao().getPendingBatch()
+        assertEquals(1, pending.size)
+        assertTrue("Expected canonical UTC occurredAt: ${pending[0].occurredAt}", canonicalPattern.matches(pending[0].occurredAt))
+    }
+
+    @Test
+    fun canonicalTimestampNormalizesMixedOffsetsAndSubSecondPrecisionForSqliteOrdering() = runTest {
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/logs", request.url.encodedPath)
+            respond(
+                content = """
+                    {
+                      "items": [
+                        {
+                          "id": "log-0-exact-sec",
+                          "client_event_id": "evt-0",
+                          "device_id": "$deviceA53",
+                          "step_name": "STEP_0",
+                          "status": "info",
+                          "message": "exact second without fraction",
+                          "is_read": false,
+                          "created_at": "2026-12-05T04:00:00Z"
+                        },
+                        {
+                          "id": "log-1-wib-50ms",
+                          "client_event_id": "evt-1",
+                          "device_id": "$deviceA53",
+                          "step_name": "STEP_1",
+                          "status": "info",
+                          "message": "same second +50ms in WIB offset",
+                          "is_read": false,
+                          "created_at": "2026-12-05T11:00:00.050+07:00"
+                        },
+                        {
+                          "id": "log-2-utc-123ms",
+                          "client_event_id": "evt-2",
+                          "device_id": "$deviceA53",
+                          "step_name": "STEP_2",
+                          "status": "info",
+                          "message": "same second +123.456ms in +00:00 offset",
+                          "is_read": false,
+                          "created_at": "2026-12-05T04:00:00.123456+00:00"
+                        }
+                      ],
+                      "unread_error_count": 0
+                    }
+                """.trimIndent(),
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        }
+        val repo = createRepository(engine)
+        repo.refreshLogsFromServer(deviceId = deviceA53)
+
+        // ORDER BY created_at DESC must place +123.456ms -> +50ms -> exact second
+        val recentLogIds = repo.observeRecentLogs(limit = 10).first().map { it.id }
+        assertEquals(
+            listOf("log-2-utc-123ms", "log-1-wib-50ms", "log-0-exact-sec"),
+            recentLogIds,
+        )
+
+        // Direct CanonicalTimestamp edge cases
+        assertEquals(
+            "2026-12-05T03:30:00.000000Z",
+            CanonicalTimestamp.normalizeToUtc("2026-12-05T10:30:00+07:00[Asia/Jakarta]"),
+        )
+        assertEquals(
+            "2026-12-05T04:00:00.000000Z",
+            CanonicalTimestamp.normalizeToUtc("2026-12-05 04:00:00+00:00"),
+        )
+        assertEquals(
+            "2026-12-05T04:00:00.123456Z",
+            CanonicalTimestamp.normalizeToUtc("2026-12-05T04:00:00.123456789Z"),
+        )
+        assertEquals("not-a-timestamp", CanonicalTimestamp.normalizeToUtc(" not-a-timestamp "))
     }
 
     private fun createRepository(engine: MockEngine): ShoFastRepository {
