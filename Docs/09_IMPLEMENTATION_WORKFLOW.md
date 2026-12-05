@@ -239,7 +239,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
 
 ### Phase 4 — Android Core Foundation, Security & Offline Data Layer (5 Micro-Steps)
 
-- [ ] **Micro-Step `4.1` — Scaffold Proyek Android (Gradle KTS, Compose, Hilt, Ktor, Room, Media3)**
+- [x] **Micro-Step `4.1` — Scaffold Proyek Android (Gradle KTS, Compose, Hilt, Ktor, Room, Media3)**
   - **Tujuan & File Target**: Membuat `android/build.gradle.kts`, `android/settings.gradle.kts`, `android/gradle/libs.versions.toml`, `android/app/build.gradle.kts` (JDK 17, `minSdk 26`, `targetSdk 34`, tanpa `supabase-kt`), `ShoFastApplication.kt` (`@HiltAndroidApp`), `MainActivity.kt`, dan verifikasi [`.github/workflows/android-ci.yml`](../.github/workflows/android-ci.yml).
   - **Pre-Flight Collision Risk**: Ketidakcocokan versi Kotlin/KSP/Hilt/Compose Compiler atau pemakaian JDK 22 lokal alih-alih Android Studio JBR 17.
   - **Verification Gate**: `./gradlew lintDebug testDebugUnitTest assembleDebug` sukses dengan `JAVA_HOME="C:\Program Files\Android\Android Studio\jbr"`.
