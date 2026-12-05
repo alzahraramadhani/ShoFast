@@ -1,0 +1,157 @@
+package com.shofast.app.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface QueueDao {
+
+    @Transaction
+    @Query("SELECT * FROM queue_items ORDER BY scheduled_at ASC")
+    fun observeAllQueueWithProducts(): Flow<List<QueueItemWithProducts>>
+
+    @Transaction
+    @Query("SELECT * FROM queue_items WHERE target_device_id = :deviceId ORDER BY scheduled_at ASC")
+    fun observeDeviceQueueWithProducts(deviceId: String): Flow<List<QueueItemWithProducts>>
+
+    @Transaction
+    @Query(
+        "SELECT * FROM queue_items " +
+            "WHERE target_device_id = :deviceId AND status IN ('scheduled', 'downloading', 'ready') " +
+            "ORDER BY scheduled_at ASC LIMIT 1"
+    )
+    fun observeNextScheduledForDevice(deviceId: String): Flow<QueueItemWithProducts?>
+
+    @Query("SELECT COUNT(*) FROM queue_items WHERE status IN ('scheduled', 'downloading', 'ready')")
+    fun observeActiveQueueCount(): Flow<Int>
+
+    @Transaction
+    @Query("SELECT * FROM queue_items WHERE id = :queueId LIMIT 1")
+    suspend fun getQueueWithProducts(queueId: String): QueueItemWithProducts?
+
+    @Query(
+        "SELECT scheduled_at FROM queue_items " +
+            "WHERE target_device_id = :deviceId AND id != :excludeQueueId " +
+            "AND status IN ('scheduled', 'downloading', 'ready', 'processing')"
+    )
+    suspend fun getOccupiedScheduledTimestamps(
+        deviceId: String,
+        excludeQueueId: String = "",
+    ): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertQueueItems(items: List<QueueEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertQueueItem(item: QueueEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProducts(products: List<ProductEntity>)
+
+    @Query("DELETE FROM queue_item_products WHERE queue_item_id = :queueId")
+    suspend fun deleteProductsForQueueItem(queueId: String)
+
+    @Transaction
+    suspend fun replaceQueueItemWithProducts(item: QueueEntity, products: List<ProductEntity>) {
+        upsertQueueItem(item)
+        deleteProductsForQueueItem(item.id)
+        if (products.isNotEmpty()) {
+            upsertProducts(products)
+        }
+    }
+
+    @Query(
+        "UPDATE queue_items SET status = :status, version = :newVersion, " +
+            "local_file_path = COALESCE(:localFilePath, local_file_path), " +
+            "posted_at = COALESCE(:postedAt, posted_at), " +
+            "error_message = :errorMessage, updated_at = :updatedAt " +
+            "WHERE id = :queueId"
+    )
+    suspend fun updateStatusLocally(
+        queueId: String,
+        status: String,
+        newVersion: Int,
+        localFilePath: String? = null,
+        postedAt: String? = null,
+        errorMessage: String? = null,
+        updatedAt: String,
+    )
+
+    @Query(
+        "UPDATE queue_items SET scheduled_at = :newScheduledAt, status = :status, " +
+            "updated_at = :updatedAt WHERE id = :queueId"
+    )
+    suspend fun updateScheduleLocally(
+        queueId: String,
+        newScheduledAt: String,
+        status: String,
+        updatedAt: String,
+    )
+
+    @Query("UPDATE queue_items SET version = :serverVersion WHERE id = :queueId")
+    suspend fun updateVersion(queueId: String, serverVersion: Int)
+
+    @Query("DELETE FROM queue_items WHERE id = :queueId")
+    suspend fun deleteQueueItem(queueId: String)
+}
+
+@Dao
+interface DeviceSettingsDao {
+
+    @Query("SELECT * FROM device_settings WHERE device_id = :deviceId LIMIT 1")
+    fun observeSettings(deviceId: String): Flow<DeviceSettingsEntity?>
+
+    @Query("SELECT * FROM device_settings WHERE device_id = :deviceId LIMIT 1")
+    suspend fun getSettings(deviceId: String): DeviceSettingsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(settings: DeviceSettingsEntity)
+}
+
+@Dao
+interface LogDao {
+
+    @Query("SELECT * FROM automation_logs ORDER BY created_at DESC LIMIT :limit")
+    fun observeRecentLogs(limit: Int = 30): Flow<List<LogEntity>>
+
+    @Query("SELECT COUNT(*) FROM automation_logs WHERE is_read = 0 AND status = 'error'")
+    fun observeUnreadErrorCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLogs(logs: List<LogEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertLog(log: LogEntity)
+
+    @Query("UPDATE automation_logs SET is_read = 1, acknowledged_at = :acknowledgedAt WHERE is_read = 0")
+    suspend fun markAllRead(acknowledgedAt: String)
+}
+
+@Dao
+interface PendingSyncDao {
+
+    @Query("SELECT * FROM pending_sync_mutations ORDER BY occurred_at ASC LIMIT :limit")
+    suspend fun getPendingBatch(limit: Int = 100): List<PendingSyncEntity>
+
+    @Query("SELECT COUNT(*) FROM pending_sync_mutations")
+    fun observePendingCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun enqueue(mutation: PendingSyncEntity)
+
+    @Query("DELETE FROM pending_sync_mutations WHERE client_mutation_id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
+    @Query("DELETE FROM pending_sync_mutations WHERE client_mutation_id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query(
+        "UPDATE pending_sync_mutations SET attempts = attempts + 1, last_error = :error " +
+            "WHERE client_mutation_id = :id"
+    )
+    suspend fun recordFailure(id: String, error: String?)
+}

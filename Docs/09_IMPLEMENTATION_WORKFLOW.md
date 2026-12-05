@@ -253,7 +253,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: S5 tertutup — `allowBackup="false"`, token tidak disimpan dalam teks polos, dan tidak pernah dicetak di `Logcat`.
   - **Suggested Commit**: `feat(android): add keystore encrypted storage and network security config`
 
-- [ ] **Micro-Step `4.3` — Ktor Client (REST + SSE), Room Offline Database & Local Random Rescheduler**
+- [x] **Micro-Step `4.3` — Ktor Client (REST + SSE), Room Offline Database & Local Random Rescheduler**
   - **Tujuan & File Target**: Membuat `ShoFastApiClient.kt` (Auth `Bearer`, SSE listener dengan auto-reconnect), `ShoFastDatabase.kt` + DAO (`QueueEntity`, `ProductEntity`, `DeviceSettingsEntity`, `LogEntity`, `PendingSyncEntity`), `ShoFastRepository.kt`, dan `LocalRandomRescheduler.kt` (unit test Kotlin untuk tombol `[Batal]` offline).
   - **Pre-Flight Collision Risk**: PC lokal bisa mati 3–5 hari; seluruh data antrean aktif, produk, dan setting HP wajib terbaca 100% dari Room tanpa internet/PC, serta `PendingSyncEntity` harus idempotent saat sinkron ulang.
   - **Verification Gate**: Unit test Room DAO, sinkronisasi konflik status (mis. selesai offline lalu PC hidup), dan `LocalRandomReschedulerTest` (slot valid di WIB + cooldown ≥ 45m).
