@@ -28,6 +28,33 @@ object CanonicalTimestamp {
         .toFormatter(Locale.US)
         .withZone(ZoneOffset.UTC)
 
+    /**
+     * Parses RFC 3339 / ISO-8601 / PostgreSQL TIMESTAMPTZ strings with an explicit timezone offset:
+     * - `Z` / `z`
+     * - `+HH:MM:ss`, `+HHMMss`, `+HH:MM`, `+HHMM`, `+HH` (PostgreSQL `TIMESTAMPTZ::text` default)
+     * - Optional trailing `[Region/Zone]` suffix (e.g., `+07:00[Asia/Jakarta]`)
+     * - Optional fractional seconds (1–9 digits)
+     *
+     * Intentionally rejects naive timestamps without any timezone offset.
+     */
+    private val FLEXIBLE_OFFSET_FORMATTER: DateTimeFormatter = DateTimeFormatterBuilder()
+        .parseCaseInsensitive()
+        .append(DateTimeFormatter.ISO_LOCAL_DATE)
+        .appendLiteral('T')
+        .append(DateTimeFormatter.ISO_LOCAL_TIME)
+        .optionalStart().appendOffset("+HH:MM:ss", "Z").optionalEnd()
+        .optionalStart().appendOffset("+HHMMss", "Z").optionalEnd()
+        .optionalStart().appendOffset("+HH:MM", "Z").optionalEnd()
+        .optionalStart().appendOffset("+HHMM", "Z").optionalEnd()
+        .optionalStart().appendOffset("+HH", "Z").optionalEnd()
+        .optionalStart()
+        .appendLiteral('[')
+        .parseCaseSensitive()
+        .appendZoneRegionId()
+        .appendLiteral(']')
+        .optionalEnd()
+        .toFormatter(Locale.US)
+
     fun formatUtc(instant: Instant): String = CANONICAL_UTC_FORMATTER.format(instant)
 
     fun nowUtc(): String = formatUtc(Instant.now())
@@ -35,13 +62,13 @@ object CanonicalTimestamp {
     fun parseInstantOrNull(raw: String?): Instant? {
         if (raw.isNullOrBlank()) return null
         val trimmed = raw.trim()
-        val normalizedSeparator = if (trimmed.length > 10 && trimmed[10] == ' ') {
+        val normalizedSeparator = if (trimmed.length > 10 && (trimmed[10] == ' ' || trimmed[10] == 't')) {
             trimmed.substring(0, 10) + 'T' + trimmed.substring(11)
         } else {
             trimmed
         }
         return try {
-            OffsetDateTime.parse(normalizedSeparator).toInstant()
+            OffsetDateTime.parse(normalizedSeparator, FLEXIBLE_OFFSET_FORMATTER).toInstant()
         } catch (_: Exception) {
             try {
                 ZonedDateTime.parse(normalizedSeparator).toInstant()
@@ -58,8 +85,10 @@ object CanonicalTimestamp {
     fun normalizeToUtc(raw: String): String =
         parseInstantOrNull(raw)?.let { formatUtc(it) } ?: raw.trim()
 
-    fun normalizeNullableToUtc(raw: String?): String? =
-        raw?.let { normalizeToUtc(it) }
+    fun normalizeNullableToUtc(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return normalizeToUtc(raw)
+    }
 
     fun parseToZoneOrNull(raw: String?, zone: ZoneId): ZonedDateTime? =
         parseInstantOrNull(raw)?.atZone(zone)

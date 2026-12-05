@@ -347,7 +347,7 @@ class ShoFastRepository @Inject constructor(
                     queueItemId = entity.queueItemId,
                     expectedVersion = entity.expectedVersion,
                     payload = payloadObj,
-                    occurredAt = entity.occurredAt,
+                    occurredAt = CanonicalTimestamp.normalizeToUtc(entity.occurredAt),
                 )
             }
 

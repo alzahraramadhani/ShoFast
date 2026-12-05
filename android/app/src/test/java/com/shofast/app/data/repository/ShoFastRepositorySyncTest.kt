@@ -41,6 +41,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -616,7 +617,8 @@ class ShoFastRepositorySyncTest {
             recentLogIds,
         )
 
-        // Direct CanonicalTimestamp edge cases
+        // Direct CanonicalTimestamp edge cases (PostgreSQL 2-digit offset, basic ISO-8601 offset,
+        // RFC 3339 lowercase t/z, bracketed zone, blank nullable, naive & malformed rejection)
         assertEquals(
             "2026-12-05T03:30:00.000000Z",
             CanonicalTimestamp.normalizeToUtc("2026-12-05T10:30:00+07:00[Asia/Jakarta]"),
@@ -626,10 +628,86 @@ class ShoFastRepositorySyncTest {
             CanonicalTimestamp.normalizeToUtc("2026-12-05 04:00:00+00:00"),
         )
         assertEquals(
+            "2026-12-05T04:00:00.000000Z",
+            CanonicalTimestamp.normalizeToUtc("2026-12-05 04:00:00+00"),
+        )
+        assertEquals(
+            "2026-12-05T03:30:00.000000Z",
+            CanonicalTimestamp.normalizeToUtc("2026-12-05 10:30:00+07"),
+        )
+        assertEquals(
+            "2026-12-05T03:30:00.000000Z",
+            CanonicalTimestamp.normalizeToUtc("2026-12-05T10:30:00+0700"),
+        )
+        assertEquals(
+            "2026-12-05T04:00:00.000000Z",
+            CanonicalTimestamp.normalizeToUtc("2026-12-05t04:00:00z"),
+        )
+        assertEquals(
             "2026-12-05T04:00:00.123456Z",
             CanonicalTimestamp.normalizeToUtc("2026-12-05T04:00:00.123456789Z"),
         )
+        assertNull(CanonicalTimestamp.normalizeNullableToUtc(null))
+        assertNull(CanonicalTimestamp.normalizeNullableToUtc(""))
+        assertNull(CanonicalTimestamp.normalizeNullableToUtc("   "))
+        assertNull(CanonicalTimestamp.parseInstantOrNull("2026-12-05T04:00:00"))
+        assertNull(CanonicalTimestamp.parseInstantOrNull("2026-12-05T 04:00:00Z"))
         assertEquals("not-a-timestamp", CanonicalTimestamp.normalizeToUtc(" not-a-timestamp "))
+    }
+
+    @Test
+    fun blankPostedAtDoesNotEmitEmptyStringToOfflineSyncPayloadAndTiedLogsOrderNewestFirst() = runTest {
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-blank-posted",
+                seq = 50L,
+                deviceId = deviceA53,
+                scheduledAt = "2026-12-05T04:00:00.000000Z",
+                status = "ready",
+                version = 1,
+            ),
+        )
+        val repo = createRepository(MockEngine { error("Offline") })
+        repo.updateQueueStatusOfflineFirst(
+            queueId = "q-blank-posted",
+            newStatus = "completed",
+            postedAtIso = "   ",
+        )
+
+        val stored = db.queueDao().getQueueWithProducts("q-blank-posted")!!.item
+        assertNull(stored.postedAt)
+
+        val pending = db.pendingSyncDao().getPendingBatch()
+        assertEquals(1, pending.size)
+        val payloadObj = json.parseToJsonElement(pending[0].payloadJson).jsonObject
+        assertFalse("Blank postedAtIso must not serialize empty posted_at", payloadObj.containsKey("posted_at"))
+
+        // Tied created_at logs must deterministically return newest insert first (rowid DESC)
+        val tiedTimestamp = "2026-12-05T04:00:00.000000Z"
+        db.logDao().insertLog(
+            com.shofast.app.data.local.LogEntity(
+                id = "log-tied-first",
+                clientEventId = "tied-1",
+                deviceId = deviceA53,
+                stepName = "STEP_1",
+                status = "info",
+                message = "first",
+                createdAt = tiedTimestamp,
+            ),
+        )
+        db.logDao().insertLog(
+            com.shofast.app.data.local.LogEntity(
+                id = "log-tied-second",
+                clientEventId = "tied-2",
+                deviceId = deviceA53,
+                stepName = "STEP_2",
+                status = "info",
+                message = "second",
+                createdAt = tiedTimestamp,
+            ),
+        )
+        val tiedOrder = repo.observeRecentLogs(limit = 10).first().map { it.id }
+        assertEquals(listOf("log-tied-second", "log-tied-first"), tiedOrder)
     }
 
     private fun createRepository(engine: MockEngine): ShoFastRepository {
@@ -666,11 +744,11 @@ class ShoFastRepositorySyncTest {
         tiktokUrl = "https://vt.tiktok.com/$id",
         videoTitle = "Video $seq",
         localFilePath = localFilePath,
-        scheduledAt = scheduledAt,
+        scheduledAt = CanonicalTimestamp.normalizeToUtc(scheduledAt),
         status = status,
         version = version,
-        createdAt = "2026-12-05T08:00:00+07:00",
-        updatedAt = "2026-12-05T08:00:00+07:00",
+        createdAt = CanonicalTimestamp.normalizeToUtc("2026-12-05T08:00:00+07:00"),
+        updatedAt = CanonicalTimestamp.normalizeToUtc("2026-12-05T08:00:00+07:00"),
     )
 
     private fun sampleProduct(id: String, queueId: String, order: Int) = ProductEntity(
@@ -679,6 +757,6 @@ class ShoFastRepositorySyncTest {
         shopeeUrl = "https://s.shopee.co.id/$id",
         productName = "Produk $order",
         sortOrder = order,
-        createdAt = "2026-12-05T08:00:00+07:00",
+        createdAt = CanonicalTimestamp.normalizeToUtc("2026-12-05T08:00:00+07:00"),
     )
 }

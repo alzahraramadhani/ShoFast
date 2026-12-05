@@ -11,18 +11,18 @@ import kotlinx.coroutines.flow.Flow
 interface QueueDao {
 
     @Transaction
-    @Query("SELECT * FROM queue_items ORDER BY scheduled_at ASC")
+    @Query("SELECT * FROM queue_items ORDER BY scheduled_at ASC, sequence_number ASC")
     fun observeAllQueueWithProducts(): Flow<List<QueueItemWithProducts>>
 
     @Transaction
-    @Query("SELECT * FROM queue_items WHERE target_device_id = :deviceId ORDER BY scheduled_at ASC")
+    @Query("SELECT * FROM queue_items WHERE target_device_id = :deviceId ORDER BY scheduled_at ASC, sequence_number ASC")
     fun observeDeviceQueueWithProducts(deviceId: String): Flow<List<QueueItemWithProducts>>
 
     @Transaction
     @Query(
         "SELECT * FROM queue_items " +
             "WHERE target_device_id = :deviceId AND status IN ('scheduled', 'downloading', 'ready') " +
-            "ORDER BY scheduled_at ASC LIMIT 1"
+            "ORDER BY scheduled_at ASC, sequence_number ASC LIMIT 1"
     )
     fun observeNextScheduledForDevice(deviceId: String): Flow<QueueItemWithProducts?>
 
@@ -115,7 +115,7 @@ interface DeviceSettingsDao {
 @Dao
 interface LogDao {
 
-    @Query("SELECT * FROM automation_logs ORDER BY created_at DESC LIMIT :limit")
+    @Query("SELECT * FROM automation_logs ORDER BY created_at DESC, rowid DESC LIMIT :limit")
     fun observeRecentLogs(limit: Int = 30): Flow<List<LogEntity>>
 
     @Query("SELECT COUNT(*) FROM automation_logs WHERE is_read = 0 AND status = 'error'")

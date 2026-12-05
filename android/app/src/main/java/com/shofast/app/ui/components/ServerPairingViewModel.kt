@@ -167,6 +167,9 @@ class ServerPairingViewModel @Inject constructor(
                 )
                 ensureActive()
 
+                deviceSettingsDao.upsert(currentDevice.settings.toEntity())
+                ensureActive()
+
                 securePrefs.savePairingConfig(
                     serverBaseUrl = normalizedUrl,
                     deviceToken = cleanedToken,
@@ -175,7 +178,6 @@ class ServerPairingViewModel @Inject constructor(
                     shopeeAccountLabel = currentDevice.device.shopeeAccountLabel,
                     strictHttpsOnly = snapshot.strictHttpsOnly,
                 )
-                deviceSettingsDao.upsert(currentDevice.settings.toEntity())
 
                 val labelSuffix = if (currentDevice.device.shopeeAccountLabel.isNotBlank()) {
                     " (${currentDevice.device.shopeeAccountLabel})"
