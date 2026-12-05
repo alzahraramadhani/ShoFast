@@ -5,11 +5,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.shofast.app.ui.components.FloatingBottomNavBar
+import com.shofast.app.ui.components.PermissionCheckerDialog
+import com.shofast.app.ui.components.ServerPairingDialog
 import com.shofast.app.ui.components.ShoFastTopBar
 import com.shofast.app.ui.navigation.ShoFastBottomTab
 import com.shofast.app.ui.navigation.ShoFastNavHost
@@ -18,17 +25,19 @@ import com.shofast.app.ui.theme.ShoFastColors
 
 @Composable
 fun ShoFastAppShell(
-    unreadErrorCount: Int = 0,
-    activeQueueCount: Int = 0,
-    onOpenServerPairing: () -> Unit = {},
-    onOpenPermissionChecker: () -> Unit = {},
-    onNotificationClick: () -> Unit = {},
     modifier: Modifier = Modifier,
+    viewModel: AppShellViewModel = hiltViewModel(),
 ) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
     val showGlobalChrome = currentRoute != ShoFastRoutes.BATCH
+
+    val activeQueueCount by viewModel.activeQueueCount.collectAsStateWithLifecycle()
+    val unreadErrorCount by viewModel.unreadErrorCount.collectAsStateWithLifecycle()
+
+    var showServerPairingDialog by rememberSaveable { mutableStateOf(false) }
+    var showPermissionCheckerDialog by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -37,8 +46,8 @@ fun ShoFastAppShell(
             if (showGlobalChrome) {
                 ShoFastTopBar(
                     unreadNotificationCount = unreadErrorCount,
-                    onNotificationClick = onNotificationClick,
-                    onAvatarClick = onOpenServerPairing,
+                    onNotificationClick = { showPermissionCheckerDialog = true },
+                    onAvatarClick = { showServerPairingDialog = true },
                 )
             }
         },
@@ -64,9 +73,17 @@ fun ShoFastAppShell(
             ShoFastNavHost(
                 navController = navController,
                 contentPadding = innerPadding,
-                onOpenServerPairing = onOpenServerPairing,
-                onOpenPermissionChecker = onOpenPermissionChecker,
+                onOpenServerPairing = { showServerPairingDialog = true },
+                onOpenPermissionChecker = { showPermissionCheckerDialog = true },
             )
         }
+    }
+
+    if (showServerPairingDialog) {
+        ServerPairingDialog(onDismiss = { showServerPairingDialog = false })
+    }
+
+    if (showPermissionCheckerDialog) {
+        PermissionCheckerDialog(onDismiss = { showPermissionCheckerDialog = false })
     }
 }

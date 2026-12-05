@@ -267,7 +267,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: Pastikan tidak ada UI tab/tombol komisi Shopee yang melanggar aturan anti-bot.
   - **Suggested Commit**: `feat(ui): implement exact figma design system and 3-tab app shell`
 
-- [ ] **Micro-Step `4.5` — Dialog Pairing Server & 5-Permission + Samsung OneUI Health Checker**
+- [x] **Micro-Step `4.5` — Dialog Pairing Server & 5-Permission + Samsung OneUI Health Checker**
   - **Tujuan & File Target**: Membuat `ServerPairingDialog.kt` (input URL PC/VPS + Device Token + Test Koneksi + tampilkan label perangkat A53/A54), `PermissionCheckerDialog.kt` (5 izin: Accessibility, Overlay `SYSTEM_ALERT_WINDOW`, Exact Alarm `SCHEDULE_EXACT_ALARM`, Battery Unrestricted / Deep Sleeping Apps, `POST_NOTIFICATIONS` + panduan *Allow Restricted Settings* OneUI Android 13+), serta helper status permission.
   - **Pre-Flight Collision Risk**: Sideload APK di Samsung A53/A54 Android 13–15 otomatis terblokir mengaktifkan Accessibility Service sebelum user membuka *App Info -> ⋮ -> Allow restricted settings*.
   - **Verification Gate**: Unit test evaluator status 5 izin + `./gradlew assembleDebug` + cek navigasi deep-link ke Settings Android masing-masing izin.
