@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Debug / local Windows PC mode: Android XML domain-config does not support IPv4 CIDR
+        wildcards (e.g., 192.168.x.x / 100.64-127.x.x). Application-layer ServerUrlValidator
+        strictly enforces HTTPS for all non-LAN / non-Tailscale public hosts.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

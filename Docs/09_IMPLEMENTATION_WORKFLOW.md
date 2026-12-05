@@ -246,7 +246,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: Pastikan R8/ProGuard config disiapkan, `local.properties` tetap di `.gitignore`, dan tidak ada permission berbahaya berlebih.
   - **Suggested Commit**: `build(android): scaffold compose hilt ktor room project with jdk 17`
 
-- [ ] **Micro-Step `4.2` — Baseline Keamanan Android (`network_security_config`, Keystore/Tink, `allowBackup=false`)**
+- [x] **Micro-Step `4.2` — Baseline Keamanan Android (`network_security_config`, Keystore/Tink, `allowBackup=false`)**
   - **Tujuan & File Target**: Membuat `android/app/src/main/res/xml/network_security_config.xml`, `SecurePrefsManager.kt` (Android Keystore/Tink `EncryptedSharedPreferences`/DataStore untuk Server URL, Device ID, Device Token), konfigurasi `AndroidManifest.xml` (`android:allowBackup="false"`), dan unit tests.
   - **Pre-Flight Collision Risk**: `targetSdk 34` memblokir HTTP cleartext ke IP PC lokal (`192.168.x.x` / Tailscale) bila `network_security_config.xml` tidak mengizinkan cleartext khusus lokal/RFC1918 saat development/PC-lokal.
   - **Verification Gate**: `./gradlew testDebugUnitTest assembleDebug` + test penolakan URL non-HTTPS untuk domain publik non-LAN jika mode produksi aktif.
