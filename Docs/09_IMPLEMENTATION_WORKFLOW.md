@@ -260,7 +260,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: S5 + Anti-Bot #3 — rescheduler lokal juga wajib pakai `SecureRandom` dan cooldown ≥ 45 menit.
   - **Suggested Commit**: `feat(android): add ktor sse client room offline cache and local rescheduler`
 
-- [ ] **Micro-Step `4.4` — Design System 100% Figma `.svg` (`Color`, `Type`, `Shape`) & App Shell (3-Tab)**
+- [x] **Micro-Step `4.4` — Design System 100% Figma `.svg` (`Color`, `Type`, `Shape`) & App Shell (3-Tab)**
   - **Tujuan & File Target**: Membuat `ui/theme/Color.kt` (`#CD2F34`, `#FDECEB`, `#FBF9F7`, `#F4F1ED`, `#161719`, `#2E7D32`, `#E8F5E9`, `#1E2022`, `#686E74`, dll.), `Type.kt` (Plus Jakarta Sans di `res/font/`), `Shape.kt`, komponen shared (`ShoFastTopBar` + unread bell dot, `FloatingBottomNavBar` 3 tab: `Home`, `Studio`, `Antrean`), dan `ShoFastNavHost.kt`.
   - **Pre-Flight Collision Risk**: Perbedaan warna dengan Figma `.svg` atau munculnya tab ke-4 (`Komisi`, dilarang `AGENTS.md`).
   - **Verification Gate**: Compose Preview + `./gradlew lintDebug assembleDebug` hijau; verifikasi kode hex di `Color.kt` 100% cocok dengan [`Docs/06`](./06_UI_UX_DESIGN_SYSTEM.md).
