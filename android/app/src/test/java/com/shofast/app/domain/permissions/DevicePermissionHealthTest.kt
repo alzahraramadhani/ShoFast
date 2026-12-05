@@ -127,4 +127,40 @@ class DevicePermissionHealthTest {
             checker.buildAppInfoIntent(context).action,
         )
     }
+
+    @Test
+    fun detectsAccessibilityServiceAcrossFullShortenedAndDisabledMasterSwitch() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val checker = DevicePermissionChecker()
+        val pkg = context.packageName
+
+        // Master switch OFF -> must return false even if service string exists
+        Settings.Secure.putInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
+        Settings.Secure.putString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            "$pkg/$pkg.accessibility.ShoFastAccessibilityService",
+        )
+        assertFalse(checker.isAccessibilityServiceEnabled(context))
+
+        // Master switch ON + full class name -> true
+        Settings.Secure.putInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+        assertTrue(checker.isAccessibilityServiceEnabled(context))
+
+        // Samsung OneUI shortened component name -> true
+        Settings.Secure.putString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            "com.other.app/.OtherService:$pkg/.accessibility.ShoFastAccessibilityService",
+        )
+        assertTrue(checker.isAccessibilityServiceEnabled(context))
+
+        // Spoofed/different class name containing substring -> false
+        Settings.Secure.putString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            "$pkg/$pkg.accessibility.ShoFastAccessibilityServiceFake",
+        )
+        assertFalse(checker.isAccessibilityServiceEnabled(context))
+    }
 }

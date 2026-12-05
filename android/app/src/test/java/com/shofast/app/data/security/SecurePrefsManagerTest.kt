@@ -105,8 +105,43 @@ class SecurePrefsManagerTest {
             shopeeAccountLabel = "Akun 2",
         )
         assertTrue(manager.isPaired())
+        assertEquals("aaaa-bbbb", manager.currentDeviceIdFlow.value)
         manager.clearAll()
         assertFalse(manager.isPaired())
         assertNull(manager.getPairingConfig())
+        assertNull(manager.currentDeviceIdFlow.value)
+    }
+
+    @Test
+    fun savePairingConfigIsAtomicWhenValidationFails() {
+        manager.savePairingConfig(
+            serverBaseUrl = "https://old.shofast.id",
+            deviceToken = "old_valid_token_0123456789abcdef",
+            deviceId = "old-device-id",
+            deviceName = "Samsung A53",
+            shopeeAccountLabel = "Akun 1",
+            strictHttpsOnly = true,
+        )
+
+        var threw = false
+        try {
+            manager.savePairingConfig(
+                serverBaseUrl = "https://new.shofast.id",
+                deviceToken = "too_short",
+                deviceId = "new-device-id",
+                deviceName = "Samsung A54",
+                shopeeAccountLabel = "Akun 2",
+                strictHttpsOnly = true,
+            )
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+
+        assertTrue(threw)
+        // Original pairing credentials must remain completely intact
+        assertEquals("https://old.shofast.id", manager.getServerBaseUrl())
+        assertEquals("old_valid_token_0123456789abcdef", manager.getDeviceToken())
+        assertEquals("old-device-id", manager.getDeviceId())
+        assertEquals("old-device-id", manager.currentDeviceIdFlow.value)
     }
 }

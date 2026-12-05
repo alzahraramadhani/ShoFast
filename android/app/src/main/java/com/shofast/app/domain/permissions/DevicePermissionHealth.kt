@@ -2,6 +2,7 @@ package com.shofast.app.domain.permissions
 
 import android.Manifest
 import android.app.AlarmManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -143,6 +144,13 @@ class DevicePermissionChecker @Inject constructor() {
     }
 
     fun isAccessibilityServiceEnabled(context: Context): Boolean {
+        val masterEnabled = Settings.Secure.getInt(
+            context.contentResolver,
+            Settings.Secure.ACCESSIBILITY_ENABLED,
+            0,
+        ) == 1
+        if (!masterEnabled) return false
+
         val enabledServices = Settings.Secure.getString(
             context.contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
@@ -150,8 +158,11 @@ class DevicePermissionChecker @Inject constructor() {
         val pkg = context.packageName
         return enabledServices
             .split(':')
-            .any { entry ->
-                entry.startsWith("$pkg/") && entry.contains("ShoFastAccessibilityService")
+            .any { rawEntry ->
+                val component = ComponentName.unflattenFromString(rawEntry.trim())
+                component != null &&
+                    component.packageName == pkg &&
+                    component.className.endsWith(".ShoFastAccessibilityService")
             }
     }
 

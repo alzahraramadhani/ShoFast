@@ -222,6 +222,30 @@ class ServerPairingViewModelTest {
         assertFalse(state.errorMessage!!.contains(secretToken))
     }
 
+    @Test
+    fun reloadFromPrefsClearsStaleDraftAndTransientErrorsOnDialogReopen() {
+        prefs.savePairingConfig(
+            serverBaseUrl = "https://api.shofast.id",
+            deviceToken = "saved_secret_token_0123456789abcdef",
+            deviceId = "dev-a54-uuid",
+            deviceName = "Samsung A54",
+            shopeeAccountLabel = "Akun 2",
+            strictHttpsOnly = true,
+        )
+
+        val vm = buildViewModel { error("No network expected") }
+        vm.onServerUrlChanged("http://broken.public.com")
+        assertNotNull(vm.uiState.value.urlError)
+
+        // Simulate user dismissing and reopening the dialog
+        vm.reloadFromPrefs()
+        assertEquals("https://api.shofast.id", vm.uiState.value.serverUrl)
+        assertNull(vm.uiState.value.urlError)
+        assertNull(vm.uiState.value.errorMessage)
+        assertTrue(vm.uiState.value.isPaired)
+        assertEquals("Samsung A54", vm.uiState.value.pairedDeviceName)
+    }
+
     private fun buildViewModel(
         handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
     ): ServerPairingViewModel {

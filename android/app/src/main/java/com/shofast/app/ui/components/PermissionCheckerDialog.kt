@@ -171,6 +171,10 @@ fun PermissionCheckerDialog(
                         onOpenSettings = { type ->
                             runCatching {
                                 context.startActivity(checker.buildSettingsIntent(context, type))
+                            }.onFailure {
+                                runCatching {
+                                    context.startActivity(checker.buildAppInfoIntent(context))
+                                }
                             }
                         },
                     )

@@ -20,7 +20,10 @@ import com.shofast.app.data.remote.dto.QueueProductResponseDto
 import com.shofast.app.data.security.LogRedactor
 import com.shofast.app.data.security.SecurePrefsManager
 import com.shofast.app.domain.scheduler.LocalRandomRescheduler
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -60,15 +63,25 @@ class ShoFastRepository @Inject constructor(
 
     fun observeAllQueue(): Flow<List<QueueItemWithProducts>> = queueDao.observeAllQueueWithProducts()
 
-    fun observeCurrentDeviceQueue(): Flow<List<QueueItemWithProducts>> {
-        val deviceId = securePrefs.getDeviceId().orEmpty()
-        return queueDao.observeDeviceQueueWithProducts(deviceId)
-    }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeCurrentDeviceQueue(): Flow<List<QueueItemWithProducts>> =
+        securePrefs.currentDeviceIdFlow.flatMapLatest { deviceId ->
+            if (deviceId.isNullOrBlank()) {
+                flowOf(emptyList())
+            } else {
+                queueDao.observeDeviceQueueWithProducts(deviceId)
+            }
+        }
 
-    fun observeNextScheduledForCurrentDevice(): Flow<QueueItemWithProducts?> {
-        val deviceId = securePrefs.getDeviceId().orEmpty()
-        return queueDao.observeNextScheduledForDevice(deviceId)
-    }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeNextScheduledForCurrentDevice(): Flow<QueueItemWithProducts?> =
+        securePrefs.currentDeviceIdFlow.flatMapLatest { deviceId ->
+            if (deviceId.isNullOrBlank()) {
+                flowOf(null)
+            } else {
+                queueDao.observeNextScheduledForDevice(deviceId)
+            }
+        }
 
     fun observeActiveQueueCount(): Flow<Int> = queueDao.observeActiveQueueCount()
 
@@ -83,9 +96,15 @@ class ShoFastRepository @Inject constructor(
 
     suspend fun refreshQueueFromServer(deviceId: String? = null): List<QueueEntity> {
         val response = apiClient.listQueueItems(deviceId = deviceId, limit = 100)
+        val pendingQueueIds = pendingSyncDao.getPendingQueueItemIds().toSet()
         val entities = mutableListOf<QueueEntity>()
         for (dto in response.items) {
             val existing = queueDao.getQueueWithProducts(dto.id)?.item
+            // Never clobber local offline mutations before PendingSync replay completes
+            if (dto.id in pendingQueueIds && existing != null) {
+                entities.add(existing)
+                continue
+            }
             val entity = dto.toEntity(
                 existingLocalFilePath = existing?.localFilePath,
                 existingLocalThumbPath = existing?.localThumbnailPath,
@@ -124,6 +143,9 @@ class ShoFastRepository @Inject constructor(
         val existingWithProducts = queueDao.getQueueWithProducts(queueId)
             ?: throw IllegalArgumentException("Antrean $queueId tidak ditemukan di cache lokal.")
         val item = existingWithProducts.item
+        require(item.status != "completed") {
+            "Antrean yang sudah selesai (completed) tidak dapat dijadwalkan ulang."
+        }
         val settings = deviceSettingsDao.getSettings(item.targetDeviceId)
 
         val windowStart = parseLocalTimeOrDefault(settings?.windowStartTime, LocalTime.of(9, 0))
@@ -270,76 +292,124 @@ class ShoFastRepository @Inject constructor(
     }
 
     /**
-     * Replays queued offline Room mutations to `POST /api/v1/sync/offline-batch`.
-     * Handles `applied`, `duplicate_ignored`, `version_conflict` (reconciles server truth),
-     * and transient `error` (retains for retry).
+     * Replays queued offline Room mutations to `POST /api/v1/sync/offline-batch` in waves.
+     *
+     * Wave-based replay sends at most one earliest queue mutation per `queue_item_id` per HTTP
+     * batch (plus all log mutations). When a queue mutation is applied and PostgreSQL's trigger
+     * increments `version`, subsequent chained offline mutations for the same `queue_item_id`
+     * (e.g., offline `[Batal]` reschedule followed later by offline `completed`) have their
+     * `expected_version` updated to the new server version before the next wave—preventing
+     * false `version_conflict` reversals and duplicate Shopee uploads.
      */
     suspend fun syncPendingMutations(): SyncReplaySummary {
-        val pending = pendingSyncDao.getPendingBatch(limit = 100)
-        if (pending.isEmpty()) return SyncReplaySummary()
-
-        val mutationById = pending.associateBy { it.clientMutationId }
-        val dtos = pending.map { entity ->
-            val payloadObj: JsonObject = try {
-                json.parseToJsonElement(entity.payloadJson).jsonObject
-            } catch (_: Exception) {
-                buildJsonObject {}
-            }
-            OfflineMutationDto(
-                clientMutationId = entity.clientMutationId,
-                mutationType = entity.mutationType,
-                queueItemId = entity.queueItemId,
-                expectedVersion = entity.expectedVersion,
-                payload = payloadObj,
-                occurredAt = entity.occurredAt,
-            )
-        }
-
-        val response = apiClient.syncOfflineBatch(OfflineSyncBatchRequestDto(mutations = dtos))
         var applied = 0
         var duplicated = 0
         var conflicts = 0
         var errors = 0
-        val toDelete = mutableListOf<String>()
+        val failedMutationIds = mutableSetOf<String>()
+        val blockedQueueIds = mutableSetOf<String>()
         val conflictQueueIds = mutableSetOf<String>()
 
-        for (result in response.results) {
-            val original = mutationById[result.clientMutationId]
-            when (result.outcome) {
-                "applied" -> {
-                    applied++
-                    toDelete.add(result.clientMutationId)
-                    if (original?.queueItemId != null && result.newVersion != null) {
-                        queueDao.updateVersion(original.queueItemId, result.newVersion)
+        for (waveIdx in 0 until MAX_SYNC_WAVES) {
+            val allPending = pendingSyncDao.getPendingBatch(limit = 200)
+            if (allPending.isEmpty()) break
+
+            val wave = mutableListOf<PendingSyncEntity>()
+            val seenQueueIdsInWave = mutableSetOf<String>()
+
+            for (entity in allPending) {
+                if (wave.size >= 100) break
+                if (entity.clientMutationId in failedMutationIds) continue
+
+                val isQueueMutation = entity.mutationType != MUTATION_LOG_CREATE &&
+                    entity.queueItemId != null
+                if (isQueueMutation) {
+                    val qId = entity.queueItemId!!
+                    if (qId in blockedQueueIds || !seenQueueIdsInWave.add(qId)) {
+                        continue
                     }
                 }
+                wave.add(entity)
+            }
 
-                "duplicate_ignored" -> {
-                    duplicated++
-                    toDelete.add(result.clientMutationId)
+            if (wave.isEmpty()) break
+
+            val mutationById = wave.associateBy { it.clientMutationId }
+            val dtos = wave.map { entity ->
+                val payloadObj: JsonObject = try {
+                    json.parseToJsonElement(entity.payloadJson).jsonObject
+                } catch (_: Exception) {
+                    buildJsonObject {}
                 }
+                OfflineMutationDto(
+                    clientMutationId = entity.clientMutationId,
+                    mutationType = entity.mutationType,
+                    queueItemId = entity.queueItemId,
+                    expectedVersion = entity.expectedVersion,
+                    payload = payloadObj,
+                    occurredAt = entity.occurredAt,
+                )
+            }
 
-                "version_conflict" -> {
-                    conflicts++
-                    toDelete.add(result.clientMutationId)
-                    original?.queueItemId?.let { conflictQueueIds.add(it) }
-                }
+            val response = apiClient.syncOfflineBatch(OfflineSyncBatchRequestDto(mutations = dtos))
+            val toDelete = mutableListOf<String>()
+            var waveProgressed = false
 
-                else -> {
-                    errors++
-                    pendingSyncDao.recordFailure(
-                        id = result.clientMutationId,
-                        error = result.message ?: result.serverErrorCode,
-                    )
+            for (result in response.results) {
+                val original = mutationById[result.clientMutationId]
+                when (result.outcome) {
+                    "applied" -> {
+                        applied++
+                        waveProgressed = true
+                        toDelete.add(result.clientMutationId)
+                        val qId = original?.queueItemId
+                        val newVer = result.newVersion
+                        if (qId != null && original.mutationType != MUTATION_LOG_CREATE && newVer != null) {
+                            queueDao.updateVersion(qId, newVer)
+                            pendingSyncDao.updateExpectedVersionForQueueItem(qId, newVer)
+                        }
+                    }
+
+                    "duplicate_ignored" -> {
+                        duplicated++
+                        waveProgressed = true
+                        toDelete.add(result.clientMutationId)
+                    }
+
+                    "version_conflict" -> {
+                        conflicts++
+                        waveProgressed = true
+                        toDelete.add(result.clientMutationId)
+                        original?.queueItemId?.let { qId ->
+                            conflictQueueIds.add(qId)
+                            blockedQueueIds.add(qId)
+                            // Drop remaining queued mutations built on the conflicted pre-conflict version
+                            pendingSyncDao.deleteQueueMutationsForItem(qId)
+                        }
+                    }
+
+                    else -> {
+                        errors++
+                        failedMutationIds.add(result.clientMutationId)
+                        if (original?.queueItemId != null && original.mutationType != MUTATION_LOG_CREATE) {
+                            blockedQueueIds.add(original.queueItemId)
+                        }
+                        pendingSyncDao.recordFailure(
+                            id = result.clientMutationId,
+                            error = result.message ?: result.serverErrorCode,
+                        )
+                    }
                 }
             }
+
+            if (toDelete.isNotEmpty()) {
+                pendingSyncDao.deleteByIds(toDelete)
+            }
+
+            if (!waveProgressed) break
         }
 
-        if (toDelete.isNotEmpty()) {
-            pendingSyncDao.deleteByIds(toDelete)
-        }
-
-        // Reconcile any version conflicts by fetching authoritative server state into Room
+        // Reconcile any genuine version conflicts by fetching authoritative server state into Room
         for (queueId in conflictQueueIds) {
             try {
                 val fresh = apiClient.getQueueItem(queueId)
@@ -381,6 +451,7 @@ class ShoFastRepository @Inject constructor(
         const val MUTATION_QUEUE_STATUS_UPDATE = "queue_status_update"
         const val MUTATION_QUEUE_RESCHEDULE = "queue_reschedule"
         const val MUTATION_LOG_CREATE = "log_create"
+        private const val MAX_SYNC_WAVES = 20
     }
 }
 

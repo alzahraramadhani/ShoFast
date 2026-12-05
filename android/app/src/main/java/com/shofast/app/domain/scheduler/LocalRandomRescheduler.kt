@@ -8,7 +8,6 @@ import java.time.ZonedDateTime
 import java.util.Random
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -239,8 +238,9 @@ class LocalRandomRescheduler @Inject constructor() {
     ): Boolean {
         if (candidate.isBefore(dayStart) || candidate.isAfter(dayEnd)) return false
         if (!candidate.isAfter(earliestAllowed)) return false
+        val minCooldownDuration = Duration.ofSeconds(minCooldownSeconds)
         return occupied.all { occ ->
-            abs(Duration.between(candidate, occ).seconds) >= minCooldownSeconds
+            Duration.between(candidate, occ).abs() >= minCooldownDuration
         }
     }
 

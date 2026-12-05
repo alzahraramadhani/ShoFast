@@ -142,6 +142,10 @@ class ServerUrlValidator @Inject constructor() {
             if (part.isEmpty() || part.length > 3 || !part.all { it.isDigit() }) {
                 return null
             }
+            // Reject octal-looking leading zeros (e.g., "010.0.0.1") to prevent resolver mismatch
+            if (part.length > 1 && part.startsWith('0')) {
+                return null
+            }
             val value = part.toIntOrNull() ?: return null
             if (value !in 0..255) return null
             octets[i] = value

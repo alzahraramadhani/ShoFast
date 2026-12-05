@@ -83,7 +83,7 @@ interface QueueDao {
 
     @Query(
         "UPDATE queue_items SET scheduled_at = :newScheduledAt, status = :status, " +
-            "updated_at = :updatedAt WHERE id = :queueId"
+            "is_immediate = 0, claim_expires_at = NULL, updated_at = :updatedAt WHERE id = :queueId"
     )
     suspend fun updateScheduleLocally(
         queueId: String,
@@ -134,8 +134,14 @@ interface LogDao {
 @Dao
 interface PendingSyncDao {
 
-    @Query("SELECT * FROM pending_sync_mutations ORDER BY occurred_at ASC LIMIT :limit")
+    @Query("SELECT * FROM pending_sync_mutations ORDER BY occurred_at ASC, rowid ASC LIMIT :limit")
     suspend fun getPendingBatch(limit: Int = 100): List<PendingSyncEntity>
+
+    @Query(
+        "SELECT DISTINCT queue_item_id FROM pending_sync_mutations " +
+            "WHERE queue_item_id IS NOT NULL AND mutation_type != 'log_create'"
+    )
+    suspend fun getPendingQueueItemIds(): List<String>
 
     @Query("SELECT COUNT(*) FROM pending_sync_mutations")
     fun observePendingCount(): Flow<Int>
@@ -148,6 +154,18 @@ interface PendingSyncDao {
 
     @Query("DELETE FROM pending_sync_mutations WHERE client_mutation_id = :id")
     suspend fun deleteById(id: String)
+
+    @Query(
+        "UPDATE pending_sync_mutations SET expected_version = :newExpectedVersion " +
+            "WHERE queue_item_id = :queueItemId AND mutation_type != 'log_create'"
+    )
+    suspend fun updateExpectedVersionForQueueItem(queueItemId: String, newExpectedVersion: Int)
+
+    @Query(
+        "DELETE FROM pending_sync_mutations " +
+            "WHERE queue_item_id = :queueItemId AND mutation_type != 'log_create'"
+    )
+    suspend fun deleteQueueMutationsForItem(queueItemId: String)
 
     @Query(
         "UPDATE pending_sync_mutations SET attempts = attempts + 1, last_error = :error " +

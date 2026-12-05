@@ -134,4 +134,50 @@ class LocalRandomReschedulerTest {
         }.toSet()
         assertTrue("Expected randomized distinct slots across runs", picks.size > 1)
     }
+
+    @Test
+    fun enforcesExactCooldownWithSubSecondNanosecondPrecisionAndMidnightBoundary() {
+        val existingWithNanos = ZonedDateTime.of(
+            2026,
+            12,
+            5,
+            10,
+            0,
+            0,
+            800_000_000, // 10:00:00.800 WIB
+            LocalRandomRescheduler.WIB_ZONE,
+        )
+        val nowWib = ZonedDateTime.of(2026, 12, 5, 8, 0, 0, 0, LocalRandomRescheduler.WIB_ZONE)
+        val slots = rescheduler.generateRandomWindowSlots(
+            itemCount = 4,
+            dailyQuota = 5,
+            windowStart = LocalTime.of(9, 0),
+            windowEnd = LocalTime.of(17, 0),
+            existingScheduledTimestamps = listOf(existingWithNanos),
+            minCooldownMinutes = 45,
+            nowWib = nowWib,
+            rng = Random(99L),
+        )
+        for (slot in slots) {
+            val exactGap = Duration.between(slot, existingWithNanos).abs()
+            assertTrue(
+                "Expected exact gap >= PT45M, got $exactGap",
+                exactGap >= Duration.ofMinutes(45),
+            )
+        }
+
+        // Midnight WIB rollover with dailyQuota = 1
+        val nearMidnight = ZonedDateTime.of(2026, 12, 5, 23, 55, 0, 0, LocalRandomRescheduler.WIB_ZONE)
+        val nextDaySlot = rescheduler.pickNextRandomSlot(
+            dailyQuota = 1,
+            windowStart = LocalTime.of(0, 0),
+            windowEnd = LocalTime.of(1, 0),
+            existingScheduledTimestamps = emptyList(),
+            minCooldownMinutes = 45,
+            nowWib = nearMidnight,
+            rng = Random(7L),
+        )
+        assertEquals(LocalDate.of(2026, 12, 6), nextDaySlot.toLocalDate())
+        assertTrue(nextDaySlot.isAfter(nearMidnight.plusMinutes(10)))
+    }
 }

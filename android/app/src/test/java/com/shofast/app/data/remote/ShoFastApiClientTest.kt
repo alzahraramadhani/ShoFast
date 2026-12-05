@@ -20,7 +20,10 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -165,6 +168,60 @@ class ShoFastApiClientTest {
         }
         val client = ShoFastApiClient(buildMockClient(engine), prefs, ServerUrlValidator())
         client.checkReadiness(baseUrlOverride = "http://api.public-vps.com:8000")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun enforcesStrictHttpsOnBaseUrlOverrideWhenRequested() = runTest {
+        val engine = MockEngine {
+            error("Should never reach network for LAN HTTP when strictHttpsOnly=true")
+        }
+        val client = ShoFastApiClient(buildMockClient(engine), prefs, ServerUrlValidator())
+        client.checkReadiness(
+            baseUrlOverride = "http://192.168.1.10:8000",
+            strictHttpsOnly = true,
+        )
+    }
+
+    @Test(expected = UnconfiguredServerException::class)
+    fun streamEventsFailsFastWhenUnpairedInsteadOfLoopingForever() = runTest {
+        prefs.clearAll()
+        val engine = MockEngine { error("Should never hit network when unpaired") }
+        val client = ShoFastApiClient(buildMockClient(engine), prefs, ServerUrlValidator())
+        client.streamEvents(reconnect = true).first()
+    }
+
+    @Test
+    fun streamEventsPropagatesCancellationWithoutSwallowing() = runTest {
+        var requests = 0
+        val engine = MockEngine {
+            requests++
+            throw CancellationException("caller cancelled")
+        }
+        val client = ShoFastApiClient(buildMockClient(engine), prefs, ServerUrlValidator())
+        var caughtCancellation = false
+        try {
+            client.streamEvents(reconnect = true, initialBackoffMs = 10L).toList()
+        } catch (_: CancellationException) {
+            caughtCancellation = true
+        }
+        assertTrue(caughtCancellation)
+        assertEquals(1, requests)
+    }
+
+    @Test
+    fun streamEventsPreservesLeadingSpacesBeyondSingleSseSeparator() = runTest {
+        val ssePayload = "id: e-9\nevent: message\ndata:   indented\n\n"
+        val engine = MockEngine {
+            respond(
+                content = ssePayload,
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "text/event-stream"),
+            )
+        }
+        val client = ShoFastApiClient(buildMockClient(engine), prefs, ServerUrlValidator())
+        val frames = client.streamEvents(reconnect = false).toList()
+        assertEquals(1, frames.size)
+        assertEquals("  indented", frames[0].data)
     }
 
     private fun buildMockClient(engine: MockEngine): HttpClient = HttpClient(engine) {

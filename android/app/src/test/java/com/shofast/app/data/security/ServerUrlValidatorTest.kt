@@ -89,5 +89,15 @@ class ServerUrlValidatorTest {
         assertFalse(validator.isLocalLanOrTailscaleHost("8.8.8.8"))
         assertFalse(validator.isLocalLanOrTailscaleHost("100.128.0.1"))
         assertFalse(validator.isLocalLanOrTailscaleHost("evil-ts.net.attacker.com"))
+        // Octal-looking IPv4 octets must NOT be treated as RFC1918/LAN
+        assertFalse(validator.isLocalLanOrTailscaleHost("010.0.0.1"))
+        assertFalse(validator.isLocalLanOrTailscaleHost("192.168.001.10"))
+    }
+
+    @Test
+    fun rejectsCleartextHttpWithOctalLeadingZeroIpv4Bypass() {
+        assertTrue(validator.validate("http://010.0.0.1:8000") is ServerUrlValidationResult.Invalid)
+        assertTrue(validator.validate("http://0172.16.0.1:8000") is ServerUrlValidationResult.Invalid)
+        assertTrue(validator.validate("http://192.168.01.10:8000") is ServerUrlValidationResult.Invalid)
     }
 }

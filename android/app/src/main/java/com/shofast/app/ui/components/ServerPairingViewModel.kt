@@ -12,6 +12,7 @@ import com.shofast.app.data.security.ServerTransportMode
 import com.shofast.app.data.security.ServerUrlValidationResult
 import com.shofast.app.data.security.ServerUrlValidator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +46,13 @@ class ServerPairingViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(loadInitialState())
     val uiState: StateFlow<ServerPairingUiState> = _uiState.asStateFlow()
+
+    private var pairingJob: Job? = null
+
+    fun reloadFromPrefs() {
+        if (_uiState.value.isTesting) return
+        _uiState.value = loadInitialState()
+    }
 
     private fun loadInitialState(): ServerPairingUiState {
         val existingUrl = securePrefs.getServerBaseUrl().orEmpty()
@@ -118,6 +126,7 @@ class ServerPairingViewModel @Inject constructor(
 
     fun testAndSavePairing() {
         val snapshot = _uiState.value
+        if (snapshot.isTesting) return
         val validation = urlValidator.validate(
             rawUrl = snapshot.serverUrl,
             strictHttpsOnly = snapshot.strictHttpsOnly,
@@ -135,10 +144,14 @@ class ServerPairingViewModel @Inject constructor(
             return
         }
 
-        viewModelScope.launch {
+        pairingJob?.cancel()
+        pairingJob = viewModelScope.launch {
             _uiState.update { it.copy(isTesting = true, errorMessage = null, statusMessage = null) }
             try {
-                val readiness = apiClient.checkReadiness(baseUrlOverride = normalizedUrl)
+                val readiness = apiClient.checkReadiness(
+                    baseUrlOverride = normalizedUrl,
+                    strictHttpsOnly = snapshot.strictHttpsOnly,
+                )
                 if (!readiness.status.equals("ready", ignoreCase = true) &&
                     !readiness.status.equals("ok", ignoreCase = true)
                 ) {
@@ -148,6 +161,7 @@ class ServerPairingViewModel @Inject constructor(
                 val currentDevice = apiClient.getCurrentDevice(
                     baseUrlOverride = normalizedUrl,
                     tokenOverride = cleanedToken,
+                    strictHttpsOnly = snapshot.strictHttpsOnly,
                 )
 
                 securePrefs.savePairingConfig(
@@ -204,6 +218,8 @@ class ServerPairingViewModel @Inject constructor(
     }
 
     fun clearPairing() {
+        pairingJob?.cancel()
+        pairingJob = null
         securePrefs.clearAll()
         _uiState.value = ServerPairingUiState(
             statusMessage = "Pairing perangkat telah dihapus dari penyimpanan terenkripsi.",

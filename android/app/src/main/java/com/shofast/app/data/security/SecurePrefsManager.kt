@@ -2,6 +2,9 @@ package com.shofast.app.data.security
 
 import android.content.SharedPreferences
 import com.google.crypto.tink.Aead
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 
@@ -56,6 +59,9 @@ class SecurePrefsManager(
     private val urlValidator: ServerUrlValidator = ServerUrlValidator(),
 ) {
 
+    private val _currentDeviceIdFlow = MutableStateFlow(decryptString(KEY_DEVICE_ID))
+    val currentDeviceIdFlow: StateFlow<String?> = _currentDeviceIdFlow.asStateFlow()
+
     fun getServerBaseUrl(): String? = decryptString(KEY_SERVER_BASE_URL)
 
     fun setServerBaseUrl(rawUrl: String, strictHttpsOnly: Boolean = isStrictHttpsOnly()): String {
@@ -81,6 +87,7 @@ class SecurePrefsManager(
         val cleaned = deviceId.trim()
         require(cleaned.isNotEmpty()) { "Device ID tidak boleh kosong." }
         encryptString(KEY_DEVICE_ID, cleaned)
+        _currentDeviceIdFlow.value = cleaned
     }
 
     fun getDeviceName(): String? = decryptString(KEY_DEVICE_NAME)
@@ -120,18 +127,32 @@ class SecurePrefsManager(
         shopeeAccountLabel: String,
         strictHttpsOnly: Boolean = isStrictHttpsOnly(),
     ): PairedDeviceConfig {
-        val normalizedUrl = setServerBaseUrl(serverBaseUrl, strictHttpsOnly = strictHttpsOnly)
-        setDeviceToken(deviceToken)
-        setDeviceId(deviceId)
-        setDeviceName(deviceName)
-        setShopeeAccountLabel(shopeeAccountLabel)
-        setStrictHttpsOnly(strictHttpsOnly)
+        // Validate ALL inputs before mutating any persisted preference
+        val urlResult = urlValidator.validate(serverBaseUrl, strictHttpsOnly = strictHttpsOnly)
+        require(urlResult is ServerUrlValidationResult.Valid) {
+            (urlResult as ServerUrlValidationResult.Invalid).reason
+        }
+        val cleanedToken = deviceToken.trim()
+        require(cleanedToken.length >= 16) { "Device token tidak valid (terlalu pendek)." }
+        val cleanedDeviceId = deviceId.trim()
+        require(cleanedDeviceId.isNotEmpty()) { "Device ID tidak boleh kosong." }
+        val cleanedDeviceName = deviceName.trim()
+        val cleanedAccountLabel = shopeeAccountLabel.trim()
+
+        encryptString(KEY_SERVER_BASE_URL, urlResult.normalizedBaseUrl)
+        encryptString(KEY_DEVICE_TOKEN, cleanedToken)
+        encryptString(KEY_DEVICE_ID, cleanedDeviceId)
+        encryptString(KEY_DEVICE_NAME, cleanedDeviceName)
+        encryptString(KEY_SHOPEE_ACCOUNT_LABEL, cleanedAccountLabel)
+        encryptString(KEY_STRICT_HTTPS_ONLY, strictHttpsOnly.toString())
+        _currentDeviceIdFlow.value = cleanedDeviceId
+
         return PairedDeviceConfig(
-            serverBaseUrl = normalizedUrl,
-            deviceToken = deviceToken.trim(),
-            deviceId = deviceId.trim(),
-            deviceName = deviceName.trim(),
-            shopeeAccountLabel = shopeeAccountLabel.trim(),
+            serverBaseUrl = urlResult.normalizedBaseUrl,
+            deviceToken = cleanedToken,
+            deviceId = cleanedDeviceId,
+            deviceName = cleanedDeviceName,
+            shopeeAccountLabel = cleanedAccountLabel,
             strictHttpsOnly = strictHttpsOnly,
         )
     }
@@ -157,6 +178,7 @@ class SecurePrefsManager(
 
     fun clearAll() {
         backend.clearAll()
+        _currentDeviceIdFlow.value = null
     }
 
     private fun encryptString(key: String, plaintext: String) {

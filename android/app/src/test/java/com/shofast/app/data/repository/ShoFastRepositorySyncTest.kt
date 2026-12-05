@@ -26,12 +26,18 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.content.TextContent
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -279,6 +285,179 @@ class ShoFastRepositorySyncTest {
         assertEquals(1, remaining.size)
         assertEquals(m3, remaining[0].clientMutationId)
         assertEquals(1, remaining[0].attempts)
+    }
+
+    @Test
+    fun chainedOfflineMutationsOnSameItemReplayAcrossWavesWithoutFalseVersionConflict() = runTest {
+        db.deviceSettingsDao().upsert(
+            DeviceSettingsEntity(
+                deviceId = deviceA53,
+                settingsId = "set-a53",
+                windowStartTime = "09:00:00",
+                windowEndTime = "17:00:00",
+                dailyVideoQuota = 5,
+                minCooldownMinutes = 45,
+                updatedAt = "2026-12-05T08:00:00+07:00",
+            ),
+        )
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-chain",
+                seq = 20L,
+                deviceId = deviceA53,
+                scheduledAt = "2026-12-05T09:15:00+07:00",
+                localFilePath = "/staging/video_chain.mp4",
+                status = "ready",
+                version = 1,
+            ).copy(isImmediate = true),
+        )
+
+        val offlineRepo = createRepository(MockEngine { error("PC offline") })
+        val nowWib = ZonedDateTime.of(2026, 12, 5, 9, 15, 0, 0, LocalRandomRescheduler.WIB_ZONE)
+
+        // 1) User taps [Batal] on Overlay offline -> reschedule (expected v1)
+        offlineRepo.rescheduleLocallyOnOverlayCancel("q-chain", nowWib = nowWib)
+        assertFalse(db.queueDao().getQueueWithProducts("q-chain")!!.item.isImmediate)
+
+        // 2) Later at the new slot (PC still off), Autopilot marks processing -> completed
+        offlineRepo.updateQueueStatusOfflineFirst("q-chain", "processing")
+        offlineRepo.updateQueueStatusOfflineFirst(
+            queueId = "q-chain",
+            newStatus = "completed",
+            postedAtIso = "2026-12-05T13:30:00+07:00",
+        )
+
+        // Completed item must refuse further offline reschedule
+        var rejectedCompletedReschedule = false
+        try {
+            offlineRepo.rescheduleLocallyOnOverlayCancel("q-chain", nowWib = nowWib)
+        } catch (_: IllegalArgumentException) {
+            rejectedCompletedReschedule = true
+        }
+        assertTrue(rejectedCompletedReschedule)
+
+        // Simulate real PostgreSQL trg_queue_items_bump_version (NEW.version = OLD.version + 1)
+        var serverVersion = 1
+        var waveCount = 0
+        val receivedExpectedVersions = mutableListOf<Int?>()
+
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/sync/offline-batch", request.url.encodedPath)
+            waveCount++
+            val bodyText = (request.body as TextContent).text
+            val mutations = json.parseToJsonElement(bodyText).jsonObject["mutations"]!!.jsonArray
+            val resultJsonList = mutations.map { elem ->
+                val obj = elem.jsonObject
+                val id = obj["client_mutation_id"]!!.jsonPrimitive.content
+                val expVer = obj["expected_version"]?.jsonPrimitive?.intOrNull
+                receivedExpectedVersions.add(expVer)
+                if (expVer != null && expVer != serverVersion) {
+                    """{"client_mutation_id":"$id","outcome":"version_conflict","new_version":$serverVersion}"""
+                } else {
+                    serverVersion++
+                    """{"client_mutation_id":"$id","outcome":"applied","new_version":$serverVersion}"""
+                }
+            }
+            respond(
+                content = """{"results":[${resultJsonList.joinToString(",")}],"server_time":"2026-12-05T14:00:00+07:00"}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        }
+
+        val onlineRepo = createRepository(engine)
+        val summary = onlineRepo.syncPendingMutations()
+
+        assertEquals(3, waveCount)
+        assertEquals(listOf(1, 2, 3), receivedExpectedVersions)
+        assertEquals(3, summary.appliedCount)
+        assertEquals(0, summary.versionConflictCount)
+        assertEquals(0, summary.errorCount)
+        assertEquals(0, db.pendingSyncDao().getPendingBatch().size)
+
+        val finalItem = db.queueDao().getQueueWithProducts("q-chain")!!.item
+        assertEquals("completed", finalItem.status)
+        assertEquals(4, finalItem.version)
+    }
+
+    @Test
+    fun observeCurrentDeviceQueueReactsToPairingChangesAndRefreshProtectsUnsyncedItems() = runTest {
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-a53",
+                seq = 30L,
+                deviceId = deviceA53,
+                scheduledAt = "2026-12-05T10:00:00+07:00",
+                status = "ready",
+                version = 1,
+            ),
+        )
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-a54",
+                seq = 31L,
+                deviceId = deviceA54,
+                scheduledAt = "2026-12-05T11:00:00+07:00",
+                status = "scheduled",
+                version = 1,
+            ),
+        )
+
+        val repo = createRepository(
+            MockEngine { request ->
+                assertEquals("/api/v1/queue", request.url.encodedPath)
+                respond(
+                    content = """
+                        {
+                          "items": [
+                            {
+                              "id": "q-a53",
+                              "sequence_number": 30,
+                              "owner_id": "owner-1",
+                              "target_device_id": "$deviceA53",
+                              "tiktok_url": "https://vt.tiktok.com/q-a53",
+                              "video_title": "Stale Server Copy",
+                              "video_duration_sec": 15,
+                              "video_size_bytes": 500,
+                              "caption_text": "cap",
+                              "hashtags": [],
+                              "is_immediate": false,
+                              "scheduled_at": "2026-12-05T10:00:00+07:00",
+                              "status": "ready",
+                              "retry_count": 0,
+                              "version": 1,
+                              "products": [],
+                              "created_at": "2026-12-05T08:00:00+07:00",
+                              "updated_at": "2026-12-05T08:00:00+07:00"
+                            }
+                          ],
+                          "total": 1,
+                          "counts_by_tab": {"scheduled": 1, "processing": 0, "completed": 0, "failed": 0},
+                          "server_time": "2026-12-05T10:30:00+07:00"
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+            },
+        )
+
+        // Mark q-a53 completed offline before refresh runs
+        repo.updateQueueStatusOfflineFirst("q-a53", "completed", postedAtIso = "2026-12-05T10:05:00+07:00")
+        repo.refreshQueueFromServer(deviceId = deviceA53)
+
+        // Local unsynced 'completed' status MUST NOT be clobbered by stale server 'ready'
+        assertEquals("completed", db.queueDao().getQueueWithProducts("q-a53")!!.item.status)
+
+        // Reactive currentDeviceIdFlow switches observed queue without recreating Flow
+        val flow = repo.observeCurrentDeviceQueue()
+        assertEquals(listOf("q-a53"), flow.first().map { it.item.id })
+
+        prefs.setDeviceId(deviceA54)
+        assertEquals(listOf("q-a54"), flow.first().map { it.item.id })
+
+        prefs.clearAll()
+        assertTrue(flow.first().isEmpty())
     }
 
     private fun createRepository(engine: MockEngine): ShoFastRepository {

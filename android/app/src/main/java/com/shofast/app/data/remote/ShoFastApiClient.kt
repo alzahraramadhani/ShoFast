@@ -58,6 +58,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readUTF8Line
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -89,14 +90,20 @@ class ShoFastApiClient @Inject constructor(
     private val urlValidator: ServerUrlValidator,
 ) {
 
-    suspend fun checkHealth(baseUrlOverride: String? = null): HealthLivenessResponseDto {
-        val base = resolveBaseUrl(baseUrlOverride)
+    suspend fun checkHealth(
+        baseUrlOverride: String? = null,
+        strictHttpsOnly: Boolean? = null,
+    ): HealthLivenessResponseDto {
+        val base = resolveBaseUrl(baseUrlOverride, strictHttpsOnly)
         val response = httpClient.get("$base/health")
         return decodeOrThrow(response)
     }
 
-    suspend fun checkReadiness(baseUrlOverride: String? = null): HealthReadinessResponseDto {
-        val base = resolveBaseUrl(baseUrlOverride)
+    suspend fun checkReadiness(
+        baseUrlOverride: String? = null,
+        strictHttpsOnly: Boolean? = null,
+    ): HealthReadinessResponseDto {
+        val base = resolveBaseUrl(baseUrlOverride, strictHttpsOnly)
         val response = httpClient.get("$base/health/ready")
         return decodeOrThrow(response)
     }
@@ -104,8 +111,9 @@ class ShoFastApiClient @Inject constructor(
     suspend fun getCurrentDevice(
         baseUrlOverride: String? = null,
         tokenOverride: String? = null,
+        strictHttpsOnly: Boolean? = null,
     ): CurrentDeviceResponseDto {
-        val base = resolveBaseUrl(baseUrlOverride)
+        val base = resolveBaseUrl(baseUrlOverride, strictHttpsOnly)
         val response = httpClient.get("$base/api/v1/devices/me") {
             applyBearerAuth(tokenOverride)
         }
@@ -385,6 +393,7 @@ class ShoFastApiClient @Inject constructor(
         initialBackoffMs: Long = 3_000L,
         maxBackoffMs: Long = 30_000L,
     ): Flow<SseEventFrame> = flow {
+        var baseBackoffMs = initialBackoffMs
         var backoffMs = initialBackoffMs
         var lastEventId = securePrefs.getLastSseEventId()
 
@@ -407,7 +416,7 @@ class ShoFastApiClient @Inject constructor(
                     if (!response.status.isSuccess()) {
                         throw buildApiException(response)
                     }
-                    backoffMs = initialBackoffMs
+                    backoffMs = baseBackoffMs
                     val channel = response.bodyAsChannel()
                     var currentId: String? = null
                     var currentEvent = "message"
@@ -447,7 +456,7 @@ class ShoFastApiClient @Inject constructor(
                             }
 
                             line.startsWith("data:") -> {
-                                val chunk = line.removePrefix("data:").trimStart()
+                                val chunk = line.removePrefix("data:").removePrefix(" ")
                                 if (dataBuilder.isNotEmpty()) dataBuilder.append('\n')
                                 dataBuilder.append(chunk)
                             }
@@ -455,6 +464,7 @@ class ShoFastApiClient @Inject constructor(
                             line.startsWith("retry:") -> {
                                 line.removePrefix("retry:").trim().toLongOrNull()?.let { ms ->
                                     if (ms in 1_000L..maxBackoffMs) {
+                                        baseBackoffMs = ms
                                         backoffMs = ms
                                     }
                                 }
@@ -462,6 +472,12 @@ class ShoFastApiClient @Inject constructor(
                         }
                     }
                 }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: UnconfiguredServerException) {
+                throw ex
+            } catch (ex: IllegalArgumentException) {
+                throw ex
             } catch (ex: ShoFastApiException) {
                 if (!reconnect || ex.statusCode == 401 || ex.statusCode == 403) {
                     throw ex
@@ -476,10 +492,13 @@ class ShoFastApiClient @Inject constructor(
         }
     }
 
-    private fun resolveBaseUrl(overrideUrl: String? = null): String {
+    private fun resolveBaseUrl(
+        overrideUrl: String? = null,
+        strictHttpsOnly: Boolean? = null,
+    ): String {
         val raw = overrideUrl ?: securePrefs.getServerBaseUrl()
             ?: throw UnconfiguredServerException("Server belum dikonfigurasi. Lakukan pairing terlebih dahulu.")
-        val strict = if (overrideUrl == null) securePrefs.isStrictHttpsOnly() else false
+        val strict = strictHttpsOnly ?: securePrefs.isStrictHttpsOnly()
         return when (val result = urlValidator.validate(raw, strictHttpsOnly = strict)) {
             is ServerUrlValidationResult.Valid -> result.normalizedBaseUrl
             is ServerUrlValidationResult.Invalid -> throw IllegalArgumentException(result.reason)
