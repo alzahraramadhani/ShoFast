@@ -317,7 +317,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
 
 ### Phase 6 — Android Eager Pre-Downloader, Staging Storage & Exact Scheduling (4 Micro-Steps)
 
-- [ ] **Micro-Step `6.1` — `MediaStoreHelper` (App-Private Staging & Just-in-Time MediaStore Publish)**
+- [x] **Micro-Step `6.1` — `MediaStoreHelper` (App-Private Staging & Just-in-Time MediaStore Publish)**
   - **Tujuan & File Target**: Membuat `MediaStoreHelper.kt` (`getExternalFilesDir(DIRECTORY_MOVIES)/staging/` untuk penyimpanan awal; fungsi `publishJustInTimeToMediaStore()` memakai `IS_PENDING = 1 -> 0` 3 detik sebelum buka Shopee; fungsi `deletePublishedAndStagingFiles()`) + unit tests.
   - **Pre-Flight Collision Risk**: Pada Android 11–14, mengisi folder `Movies/ShoFast/` berhari-hari sebelumnya mengotori Galeri dan gagal menjamin video jadi item #1 karena `DATE_ADDED` dibaca sistem saat insert. JIT Publish menutup risiko ini sepenuhnya.
   - **Verification Gate**: Unit test & instrumentasi logika URI/file lifecycle + verifikasi `READ_MEDIA_VIDEO` / scoped storage Android 11–14.
