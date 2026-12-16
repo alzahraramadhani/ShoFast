@@ -196,10 +196,19 @@ fun VideoPreviewModal(
                         )
                     } else {
                         val fallbackThumb: Any? = localThumbFile ?: resolvedThumbUrl
+                        val thumbCacheKey = remember(video.taskId, resolvedThumbUrl) {
+                            ShoFastFormatters.thumbnailCacheKey(video.taskId, resolvedThumbUrl)
+                        }
                         if (fallbackThumb != null) {
                             AsyncImage(
                                 model = ImageRequest.Builder(context)
                                     .data(fallbackThumb)
+                                    .apply {
+                                        if (thumbCacheKey != null && fallbackThumb is String) {
+                                            diskCacheKey(thumbCacheKey)
+                                            memoryCacheKey(thumbCacheKey)
+                                        }
+                                    }
                                     .diskCachePolicy(CachePolicy.ENABLED)
                                     .memoryCachePolicy(CachePolicy.ENABLED)
                                     .build(),

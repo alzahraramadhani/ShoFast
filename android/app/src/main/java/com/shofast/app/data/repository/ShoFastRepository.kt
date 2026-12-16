@@ -270,6 +270,7 @@ class ShoFastRepository @Inject constructor(
     suspend fun refreshQueueFromServer(deviceId: String? = null): List<QueueEntity> {
         val response = apiClient.listQueueItems(deviceId = deviceId, limit = 100)
         val pendingQueueIds = pendingSyncDao.getPendingQueueItemIds().toSet()
+        val serverIds = response.items.mapTo(HashSet(response.items.size)) { it.id }
         val entities = mutableListOf<QueueEntity>()
         for (dto in response.items) {
             val existing = queueDao.getQueueWithProducts(dto.id)?.item
@@ -285,6 +286,22 @@ class ShoFastRepository @Inject constructor(
             val products = dto.products.map { it.toEntity() }
             queueDao.replaceQueueItemWithProducts(entity, products)
             entities.add(entity)
+        }
+        // Reconcile items deleted on server/another device only when the response is complete (not paginated)
+        if (response.total <= response.items.size) {
+            val localScopedIds = if (deviceId.isNullOrBlank()) {
+                queueDao.getAllQueueIds()
+            } else {
+                queueDao.getQueueIdsForDevice(deviceId)
+            }
+            val staleIds = localScopedIds.filter { id ->
+                id !in serverIds && id !in pendingQueueIds
+            }
+            if (staleIds.isNotEmpty()) {
+                staleIds.chunked(500).forEach { chunk ->
+                    queueDao.deleteQueueItemsByIds(chunk)
+                }
+            }
         }
         return entities
     }

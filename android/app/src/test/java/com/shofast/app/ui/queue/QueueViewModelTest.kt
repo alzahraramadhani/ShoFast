@@ -290,6 +290,77 @@ class QueueViewModelTest {
         assertEquals(2, retriedItem.version)
     }
 
+    @Test
+    fun refreshFromServerPrunesRemoteDeletedItemsWhilePreservingPendingOfflineMutations() = runBlocking {
+        seedQueueItem("q-keep", 1L, deviceA53, "ready")
+        seedQueueItem("q-deleted-on-a54", 2L, deviceA54, "scheduled")
+        seedQueueItem("q-pending-local", 3L, deviceA53, "ready")
+
+        db.pendingSyncDao().enqueue(
+            PendingSyncEntity(
+                clientMutationId = "mut-keep-local-1",
+                mutationType = ShoFastRepository.MUTATION_QUEUE_RESCHEDULE,
+                queueItemId = "q-pending-local",
+                expectedVersion = 1,
+                payloadJson = "{}",
+                occurredAt = CanonicalTimestamp.nowUtc(),
+            ),
+        )
+
+        val vm = buildViewModel { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/devices" -> respond(
+                    content = """{"items":[]}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                "/api/v1/queue" -> respond(
+                    content = """
+                        {
+                          "items": [
+                            {
+                              "id": "q-keep",
+                              "sequence_number": 1,
+                              "owner_id": "o1",
+                              "target_device_id": "$deviceA53",
+                              "tiktok_url": "https://vt.tiktok.com/q-keep",
+                              "video_title": "Video 1",
+                              "video_duration_sec": 40,
+                              "video_size_bytes": 1000,
+                              "caption_text": "",
+                              "hashtags": [],
+                              "is_immediate": false,
+                              "scheduled_at": "2026-12-05T13:00:00Z",
+                              "status": "ready",
+                              "retry_count": 0,
+                              "version": 1,
+                              "products": [],
+                              "created_at": "2026-12-05T08:00:00Z",
+                              "updated_at": "2026-12-05T08:00:00Z"
+                            }
+                          ],
+                          "total": 1,
+                          "counts_by_tab": {"scheduled": 1, "processing": 0, "completed": 0, "failed": 0},
+                          "server_time": "2026-12-05T09:00:00Z"
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                else -> error("Unexpected path: ${request.url.encodedPath}")
+            }
+        }
+
+        vm.refreshFromServer()
+        withTimeout(5_000L) { vm.uiState.first { !it.isRefreshing && db.queueDao().getQueueWithProducts("q-deleted-on-a54") == null } }
+
+        assertNull("Item deleted on another phone must be pruned from Room", db.queueDao().getQueueWithProducts("q-deleted-on-a54"))
+        assertTrue("Still-present server item must remain", db.queueDao().getQueueWithProducts("q-keep") != null)
+        assertTrue("Item with pending offline mutation must NOT be pruned", db.queueDao().getQueueWithProducts("q-pending-local") != null)
+    }
+
     private suspend fun seedQueueItem(
         id: String,
         seq: Long,

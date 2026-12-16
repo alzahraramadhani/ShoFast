@@ -16,6 +16,7 @@ object ClientUrlValidator {
 
     private const val MAX_URL_LENGTH = 500
     private val HEX64_REGEX = Regex("^[a-fA-F0-9]{64}$")
+    private val SIGNED_VIDEO_PATH_REGEX = Regex("^/api/v1/videos/download/[a-zA-Z0-9_-]{16,64}$")
 
     private val TIKTOK_ALLOWED_HOSTS = setOf(
         "tiktok.com",
@@ -68,7 +69,7 @@ object ClientUrlValidator {
         if (scheme != "http" && scheme != "https") return false
         if (!uri.rawUserInfo.isNullOrEmpty()) return false
         val path = uri.rawPath ?: return false
-        if (!path.contains("/api/v1/videos/download/")) return false
+        if (!SIGNED_VIDEO_PATH_REGEX.matches(path)) return false
 
         val queryParams = parseQueryParams(uri.rawQuery)
         val exp = queryParams["exp"]?.toLongOrNull() ?: return false

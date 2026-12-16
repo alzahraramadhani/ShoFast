@@ -517,9 +517,13 @@ private fun QueueVideoCard(
     var menuExpanded by remember { mutableStateOf(false) }
 
     val localThumbFile = item.localThumbnailPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+    val resolvedRemoteThumb = ShoFastFormatters.resolveMediaUrl(item.thumbnailUrl, serverBaseUrl)
     val thumbModel: Any? = when {
         localThumbFile != null && localThumbFile.exists() -> localThumbFile
-        else -> ShoFastFormatters.resolveMediaUrl(item.thumbnailUrl, serverBaseUrl)
+        else -> resolvedRemoteThumb
+    }
+    val thumbCacheKey = remember(item.thumbnailTaskId, item.backendTaskId, resolvedRemoteThumb) {
+        ShoFastFormatters.thumbnailCacheKey(item.thumbnailTaskId ?: item.backendTaskId, resolvedRemoteThumb)
     }
 
     val statusStyle = queueStatusPillStyle(item.status, item.retryCount)
@@ -554,6 +558,12 @@ private fun QueueVideoCard(
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(thumbModel)
+                            .apply {
+                                if (thumbCacheKey != null && thumbModel is String) {
+                                    diskCacheKey(thumbCacheKey)
+                                    memoryCacheKey(thumbCacheKey)
+                                }
+                            }
                             .diskCachePolicy(CachePolicy.ENABLED)
                             .memoryCachePolicy(CachePolicy.ENABLED)
                             .crossfade(true)

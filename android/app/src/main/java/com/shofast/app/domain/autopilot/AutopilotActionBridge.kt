@@ -39,6 +39,15 @@ interface AutopilotActionBridge {
     ): AutopilotLaunchResult
 
     /**
+     * Phase 5 safe hook when only `scheduled_at` changes in Edit Mode (preserving valid local MP4).
+     * Phase 6.3 will bind this to cancel/re-register the ExactAlarm PendingIntent.
+     */
+    fun cancelScheduledAlarm(
+        context: Context,
+        queueId: String,
+    ) {}
+
+    /**
      * Phase 5 safe local cleanup hook when an item is deleted or its TikTok video URL is replaced.
      * Phase 6.3 will extend this binding to also cancel registered ExactAlarm PendingIntents.
      */

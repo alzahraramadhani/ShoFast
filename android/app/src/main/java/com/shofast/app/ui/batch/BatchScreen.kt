@@ -3,8 +3,10 @@ package com.shofast.app.ui.batch
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,7 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -528,31 +532,41 @@ private fun BulkLinkInputCard(
                         }
                     }
 
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (rawInput.isEmpty()) {
-                            Text(
-                                text = "https://vt.tiktok.com/... | https://s.shopee.co.id/...",
-                                style = TextStyle(
+                    val horizontalScrollState = rememberScrollState()
+                    BoxWithConstraints(modifier = Modifier.weight(1f)) {
+                        val minEditorWidth = maxWidth
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(horizontalScrollState),
+                        ) {
+                            if (rawInput.isEmpty()) {
+                                Text(
+                                    text = "https://vt.tiktok.com/... | https://s.shopee.co.id/...",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 12.sp,
+                                        lineHeight = 20.sp,
+                                        color = ShoFastColors.TextMuted,
+                                    ),
+                                )
+                            }
+                            BasicTextField(
+                                value = rawInput,
+                                onValueChange = onInputChanged,
+                                textStyle = TextStyle(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 12.sp,
                                     lineHeight = 20.sp,
-                                    color = ShoFastColors.TextMuted,
+                                    color = ShoFastColors.TextPrimaryBatch,
                                 ),
+                                cursorBrush = SolidColor(ShoFastColors.ShoFastRed),
+                                minLines = 5,
+                                modifier = Modifier.widthIn(min = minEditorWidth),
                             )
                         }
-                        BasicTextField(
-                            value = rawInput,
-                            onValueChange = onInputChanged,
-                            textStyle = TextStyle(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp,
-                                lineHeight = 20.sp,
-                                color = ShoFastColors.TextPrimaryBatch,
-                            ),
-                            cursorBrush = SolidColor(ShoFastColors.ShoFastRed),
-                            minLines = 5,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     }
                 }
             }

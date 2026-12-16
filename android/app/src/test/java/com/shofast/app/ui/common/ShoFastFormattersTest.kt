@@ -78,5 +78,21 @@ class ShoFastFormattersTest {
             ),
         )
         assertNull(ShoFastFormatters.resolveMediaUrl("  ", "http://192.168.1.10:8000"))
+
+        // Stable thumbnail cache keys must ignore rotating exp/sig query params for offline resilience
+        val k1 = ShoFastFormatters.thumbnailCacheKey(
+            taskId = null,
+            resolvedUrl = "http://192.168.1.10:8000/api/v1/thumbnails/sf_0123456789abcdef?exp=100&sig=aaa",
+        )
+        val k2 = ShoFastFormatters.thumbnailCacheKey(
+            taskId = null,
+            resolvedUrl = "http://192.168.1.10:8000/api/v1/thumbnails/sf_0123456789abcdef?exp=999&sig=bbb",
+        )
+        assertEquals("shofast_thumb_sf_0123456789abcdef", k1)
+        assertEquals(k1, k2)
+        assertEquals(
+            "shofast_thumb_sf_explicit_task_01",
+            ShoFastFormatters.thumbnailCacheKey("sf_explicit_task_01", null),
+        )
     }
 }

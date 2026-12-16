@@ -95,8 +95,17 @@ interface QueueDao {
     @Query("UPDATE queue_items SET version = :serverVersion WHERE id = :queueId")
     suspend fun updateVersion(queueId: String, serverVersion: Int)
 
+    @Query("SELECT id FROM queue_items")
+    suspend fun getAllQueueIds(): List<String>
+
+    @Query("SELECT id FROM queue_items WHERE target_device_id = :deviceId")
+    suspend fun getQueueIdsForDevice(deviceId: String): List<String>
+
     @Query("DELETE FROM queue_items WHERE id = :queueId")
     suspend fun deleteQueueItem(queueId: String)
+
+    @Query("DELETE FROM queue_items WHERE id IN (:queueIds)")
+    suspend fun deleteQueueItemsByIds(queueIds: List<String>)
 }
 
 @Dao

@@ -344,6 +344,101 @@ class BatchViewModelTest {
         assertEquals(0, completed.activeBatchJob!!.failedItems)
     }
 
+    @Test
+    fun sseTerminalBatchProgressCompletesImmediatelyAndRefreshesQueueOnce() = runBlocking {
+        val batchId = "batch-sse-fast-1"
+        var detailCalls = 0
+        var queueRefreshCalls = 0
+
+        val vm = buildViewModel { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/devices" -> respond(
+                    content = """{"items":[]}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                "/api/v1/queue/batch" -> respond(
+                    content = """
+                        {
+                          "id": "$batchId",
+                          "target_device_id": "$deviceA53",
+                          "total_items": 1,
+                          "processed_items": 0,
+                          "succeeded_items": 0,
+                          "failed_items": 0,
+                          "status": "pending",
+                          "daily_quota": 3,
+                          "window_start": "09:00:00",
+                          "window_end": "17:00:00",
+                          "min_cooldown_minutes": 45,
+                          "created_at": "2026-12-05T08:00:00Z",
+                          "updated_at": "2026-12-05T08:00:00Z"
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.Accepted,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                "/api/v1/events/stream" -> respond(
+                    content = "id: evt-1\nevent: batch.progress\ndata: {\"batch_id\":\"$batchId\",\"status\":\"completed\"}\n\n",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "text/event-stream"),
+                )
+
+                "/api/v1/queue/batch/$batchId" -> {
+                    detailCalls++
+                    val done = detailCalls >= 2
+                    respond(
+                        content = """
+                            {
+                              "id": "$batchId",
+                              "target_device_id": "$deviceA53",
+                              "total_items": 1,
+                              "processed_items": ${if (done) 1 else 0},
+                              "succeeded_items": ${if (done) 1 else 0},
+                              "failed_items": 0,
+                              "status": "${if (done) "completed" else "processing"}",
+                              "daily_quota": 3,
+                              "window_start": "09:00:00",
+                              "window_end": "17:00:00",
+                              "min_cooldown_minutes": 45,
+                              "created_at": "2026-12-05T08:00:00Z",
+                              "updated_at": "2026-12-05T08:01:00Z",
+                              "items": []
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+
+                "/api/v1/queue" -> {
+                    queueRefreshCalls++
+                    respond(
+                        content = """{"items":[],"total":0,"counts_by_tab":{"scheduled":0,"processing":0,"completed":0,"failed":0},"server_time":"2026-12-05T08:02:00Z"}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+
+                else -> error("Unexpected path: ${request.url.encodedPath}")
+            }
+        }
+        // Long poll interval proves SSE frame drove immediate terminal completion without waiting 60s
+        vm.pollIntervalMs = 60_000L
+        vm.sseReconnectEnabled = false
+
+        vm.onBulkInputChanged("https://vt.tiktok.com/sse1/ | https://s.shopee.co.id/p1")
+        vm.submitBatchJob()
+
+        val completed = withTimeout(5_000L) {
+            vm.uiState.first { it.activeBatchJob?.status == "completed" }
+        }
+        assertEquals(1, completed.activeBatchJob!!.succeededItems)
+        assertEquals(1, queueRefreshCalls)
+    }
+
     private fun buildViewModel(
         handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
     ): BatchViewModel {

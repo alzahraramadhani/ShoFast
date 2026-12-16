@@ -147,4 +147,19 @@ object ShoFastFormatters {
         val path = if (cleaned.startsWith("/")) cleaned else "/$cleaned"
         return "$base$path"
     }
+
+    private val THUMBNAIL_PATH_TASK_ID_REGEX = Regex("/api/v1/thumbnails/([a-zA-Z0-9_-]{16,64})(?:[/?#]|$)")
+
+    /**
+     * Produces a stable Coil disk/memory cache key independent of short-lived HMAC query params
+     * (`?exp=...&sig=...`), so rotated signed thumbnail URLs reuse cached bytes and survive offline mode.
+     */
+    fun thumbnailCacheKey(taskId: String?, resolvedUrl: String? = null): String? {
+        val directTaskId = taskId?.trim()?.takeIf { it.isNotEmpty() }
+        if (directTaskId != null) {
+            return "shofast_thumb_$directTaskId"
+        }
+        val extracted = resolvedUrl?.let { THUMBNAIL_PATH_TASK_ID_REGEX.find(it)?.groupValues?.getOrNull(1) }
+        return extracted?.let { "shofast_thumb_$it" }
+    }
 }

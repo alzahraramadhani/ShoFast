@@ -55,7 +55,27 @@ class ClientUrlValidatorTest {
         // Short invalid sig rejected
         assertFalse(
             ClientUrlValidator.isAuthorizedSignedVideoUrl(
-                "http://192.168.1.10:8000/api/v1/videos/download/sf_123?exp=1893456000&sig=deadbeef",
+                "http://192.168.1.10:8000/api/v1/videos/download/sf_1234567890abcdef?exp=1893456000&sig=deadbeef",
+                "http://192.168.1.10:8000",
+            ),
+        )
+        // Prefix-injected path & traversal segments rejected
+        assertFalse(
+            ClientUrlValidator.isAuthorizedSignedVideoUrl(
+                "http://192.168.1.10:8000/evil/api/v1/videos/download/sf_1234567890abcdef?exp=1893456000&sig=$sig64",
+                "http://192.168.1.10:8000",
+            ),
+        )
+        assertFalse(
+            ClientUrlValidator.isAuthorizedSignedVideoUrl(
+                "http://192.168.1.10:8000/api/v1/videos/download/../../etc/passwd?exp=1893456000&sig=$sig64",
+                "http://192.168.1.10:8000",
+            ),
+        )
+        // Too-short task_id (<16 chars) rejected
+        assertFalse(
+            ClientUrlValidator.isAuthorizedSignedVideoUrl(
+                "http://192.168.1.10:8000/api/v1/videos/download/short?exp=1893456000&sig=$sig64",
                 "http://192.168.1.10:8000",
             ),
         )

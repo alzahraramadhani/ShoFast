@@ -484,6 +484,160 @@ class StudioViewModelPartBTest {
         val cachedRoom = db.queueDao().getQueueWithProducts("q-imm-1")
         assertNotNull(cachedRoom)
         assertTrue(cachedRoom!!.item.isImmediate)
+
+        // Dismissing via "Cek Izin" (navigateToQueue=false) must still reset form to prevent double-submit
+        vm.dismissImmediateStubDialog(navigateToQueue = false)
+        assertNull(vm.uiState.value.immediateStubDialogMessage)
+        assertFalse(vm.uiState.value.savedSuccessfully)
+        assertEquals("", vm.uiState.value.tiktokUrl)
+        assertNull(vm.uiState.value.fetchedVideo)
+        assertTrue(vm.uiState.value.products.isEmpty())
+    }
+
+    @Test
+    fun revertingTikTokUrlToLastFetchedClearsRefetchAndScheduleOnlyEditPreservesLocalMp4() = runBlocking {
+        val editId = "queue-sched-only"
+        val validLocalMp4 = "/data/user/0/com.shofast.app/files/staging/keep_me.mp4"
+        db.queueDao().replaceQueueItemWithProducts(
+            QueueEntity(
+                id = editId,
+                sequenceNumber = 30L,
+                ownerId = "o1",
+                targetDeviceId = deviceA53,
+                tiktokUrl = "https://vt.tiktok.com/keep/",
+                videoTitle = "Video Tetap",
+                backendTaskId = null, // Also verifies Edit Mode with null original backendTaskId
+                localFilePath = validLocalMp4,
+                captionText = "Caption tetap",
+                hashtags = listOf("#Tetap"),
+                isImmediate = false,
+                scheduledAt = CanonicalTimestamp.normalizeToUtc("2026-12-06T10:00:00+07:00"),
+                status = "ready",
+                version = 2,
+                createdAt = CanonicalTimestamp.normalizeToUtc("2026-12-05T08:00:00+07:00"),
+                updatedAt = CanonicalTimestamp.normalizeToUtc("2026-12-05T08:00:00+07:00"),
+            ),
+            listOf(
+                ProductEntity(
+                    id = "prod-keep-1",
+                    queueItemId = editId,
+                    shopeeUrl = "https://s.shopee.co.id/keep1",
+                    shopId = "10",
+                    itemId = "99",
+                    productName = "Produk Tetap",
+                    sortOrder = 1,
+                    createdAt = CanonicalTimestamp.normalizeToUtc("2026-12-05T08:00:00+07:00"),
+                ),
+            ),
+        )
+
+        var alarmOnlyCancelledId: String? = null
+        var fullCleanupCalled = false
+        val trackingBridge = object : AutopilotActionBridge {
+            override fun requestManualExecution(
+                context: Context,
+                item: QueueEntity,
+                fileExistsChecker: (String) -> Boolean,
+            ): AutopilotLaunchResult = AutopilotLaunchResult.ReadyStub("ok")
+
+            override fun notifyImmediatePostPersisted(
+                context: Context,
+                item: QueueEntity,
+                fileExistsChecker: (String) -> Boolean,
+            ): AutopilotLaunchResult = AutopilotLaunchResult.ReadyStub("ok")
+
+            override fun cancelScheduledAlarm(context: Context, queueId: String) {
+                alarmOnlyCancelledId = queueId
+            }
+
+            override fun cancelAlarmAndCleanupLocalFiles(
+                context: Context,
+                queueId: String,
+                localFilePath: String?,
+                localThumbnailPath: String?,
+            ) {
+                fullCleanupCalled = true
+            }
+        }
+
+        val vm = buildViewModel(
+            savedStateHandle = SavedStateHandle(mapOf(ShoFastRoutes.STUDIO_EDIT_ARG to editId)),
+            bridge = trackingBridge,
+        ) { request ->
+            when {
+                request.url.encodedPath == "/api/v1/devices" -> respond(
+                    content = """{"items":[]}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                request.url.encodedPath == "/api/v1/queue/$editId" && request.method == HttpMethod.Get -> respond(
+                    content = """{"detail":"offline"}""",
+                    status = HttpStatusCode.ServiceUnavailable,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                request.url.encodedPath == "/api/v1/queue/$editId" && request.method == HttpMethod.Patch -> respond(
+                    content = """
+                        {
+                          "id": "$editId",
+                          "sequence_number": 30,
+                          "owner_id": "o1",
+                          "target_device_id": "$deviceA53",
+                          "tiktok_url": "https://vt.tiktok.com/keep/",
+                          "video_title": "Video Tetap",
+                          "video_duration_sec": 20,
+                          "video_size_bytes": 2000000,
+                          "caption_text": "Caption tetap",
+                          "hashtags": ["#Tetap"],
+                          "is_immediate": false,
+                          "scheduled_at": "2026-12-06T08:30:00Z",
+                          "status": "ready",
+                          "retry_count": 0,
+                          "version": 3,
+                          "products": [
+                            {
+                              "id": "prod-keep-1",
+                              "queue_item_id": "$editId",
+                              "shopee_url": "https://s.shopee.co.id/keep1",
+                              "product_name": "Produk Tetap",
+                              "sort_order": 1,
+                              "created_at": "2026-12-05T08:00:00Z"
+                            }
+                          ],
+                          "created_at": "2026-12-05T08:00:00Z",
+                          "updated_at": "2026-12-05T10:00:00Z"
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                else -> error("Unexpected request: ${request.method} ${request.url.encodedPath}")
+            }
+        }
+
+        withTimeout(5_000L) {
+            vm.uiState.first { it.isEditMode && !it.isLoadingEditItem && it.fetchedVideo != null }
+        }
+
+        // Typo then backspace back to original URL must clear needsVideoRefetch even when original backendTaskId is null
+        vm.onTikTokUrlChanged("https://vt.tiktok.com/keep/x")
+        assertTrue(vm.uiState.value.needsVideoRefetch)
+        assertFalse(vm.uiState.value.canSubmit)
+
+        vm.onTikTokUrlChanged("https://vt.tiktok.com/keep/")
+        assertFalse(vm.uiState.value.needsVideoRefetch)
+        assertTrue(vm.uiState.value.canSubmit)
+
+        // Changing ONLY schedule time cancels old alarm without wiping valid local MP4
+        vm.onScheduleTimeSelected(15, 30)
+        vm.submitPost(context)
+        withTimeout(5_000L) { vm.uiState.first { !it.isSubmitting && it.savedSuccessfully } }
+
+        assertEquals(editId, alarmOnlyCancelledId)
+        assertFalse("Schedule-only edit must not delete valid local MP4", fullCleanupCalled)
+        assertEquals(validLocalMp4, db.queueDao().getQueueWithProducts(editId)!!.item.localFilePath)
     }
 
     private fun buildViewModel(

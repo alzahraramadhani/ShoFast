@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 enum class BatchQuotaPreset {
@@ -102,6 +103,7 @@ class BatchViewModel @Inject constructor(
     private var sseJob: Job? = null
 
     internal var pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS
+    internal var sseReconnectEnabled: Boolean = true
 
     init {
         observeAvailableDevices()
@@ -434,15 +436,33 @@ class BatchViewModel @Inject constructor(
     private fun startMonitoringBatch(batchId: String) {
         monitorJob?.cancel()
         sseJob?.cancel()
+        val terminalHandled = AtomicBoolean(false)
+
+        suspend fun onBatchDetailFetched(detail: BatchJobDetailResponseDto) {
+            if (detail.status !in ACTIVE_BATCH_STATUSES) {
+                if (terminalHandled.compareAndSet(false, true)) {
+                    runCatching { repository.refreshQueueFromServer() }
+                    applyBatchDetail(detail)
+                    sseJob?.cancel()
+                    monitorJob?.cancel()
+                }
+            } else if (!terminalHandled.get()) {
+                applyBatchDetail(detail)
+            }
+        }
 
         // SSE listener accelerates batch detail refresh immediately when backend emits `batch.progress`
         sseJob = viewModelScope.launch {
             try {
-                apiClient.streamEvents(reconnect = false).collect { frame ->
+                apiClient.streamEvents(reconnect = sseReconnectEnabled).collect { frame ->
                     if (frame.event == "batch.progress" && frame.data.contains(batchId)) {
-                        runCatching {
+                        try {
                             val detail = apiClient.getBatchJob(batchId)
-                            applyBatchDetail(detail)
+                            onBatchDetailFetched(detail)
+                        } catch (ex: CancellationException) {
+                            throw ex
+                        } catch (_: Exception) {
+                            // Polling loop below guarantees convergence
                         }
                     }
                 }
@@ -454,15 +474,11 @@ class BatchViewModel @Inject constructor(
         }
 
         monitorJob = viewModelScope.launch {
-            while (isActive) {
+            while (isActive && !terminalHandled.get()) {
                 try {
                     val detail = apiClient.getBatchJob(batchId)
-                    applyBatchDetail(detail)
-                    if (detail.status !in setOf("pending", "processing")) {
-                        sseJob?.cancel()
-                        runCatching { repository.refreshQueueFromServer() }
-                        break
-                    }
+                    onBatchDetailFetched(detail)
+                    if (terminalHandled.get()) break
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (_: Exception) {
@@ -526,6 +542,7 @@ class BatchViewModel @Inject constructor(
 
     companion object {
         const val MAX_DAILY_QUOTA = 30
+        private val ACTIVE_BATCH_STATUSES = setOf("pending", "processing")
         private const val DEFAULT_POLL_INTERVAL_MS = 2_000L
         private val TIME_HHMM_FORMATTER: DateTimeFormatter =
             DateTimeFormatter.ofPattern("HH:mm", Locale.US)

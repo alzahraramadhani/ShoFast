@@ -312,7 +312,7 @@ fun StudioScreen(
 
     if (!state.immediateStubDialogMessage.isNullOrBlank()) {
         AlertDialog(
-            onDismissRequest = { viewModel.dismissImmediateStubDialog(resetAfterDismiss = true) },
+            onDismissRequest = { viewModel.dismissImmediateStubDialog(navigateToQueue = true) },
             containerColor = ShoFastColors.SurfaceWhite,
             title = {
                 Text(
@@ -330,7 +330,7 @@ fun StudioScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = { viewModel.dismissImmediateStubDialog(resetAfterDismiss = true) },
+                    onClick = { viewModel.dismissImmediateStubDialog(navigateToQueue = true) },
                     shape = ShoFastShapeTokens.CtaButton,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ShoFastColors.ShoFastRed,
@@ -344,7 +344,7 @@ fun StudioScreen(
                 {
                     TextButton(
                         onClick = {
-                            viewModel.dismissImmediateStubDialog(resetAfterDismiss = false)
+                            viewModel.dismissImmediateStubDialog(navigateToQueue = false)
                             onOpenPermissionChecker()
                         },
                     ) {
@@ -764,9 +764,13 @@ internal fun CleanHdPreviewCard(
 ) {
     val context = LocalContext.current
     val localThumb = video.localThumbnailPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+    val resolvedRemoteThumb = ShoFastFormatters.resolveMediaUrl(video.thumbnailUrl, serverBaseUrl)
     val thumbModel: Any? = when {
         localThumb != null && localThumb.exists() -> localThumb
-        else -> ShoFastFormatters.resolveMediaUrl(video.thumbnailUrl, serverBaseUrl)
+        else -> resolvedRemoteThumb
+    }
+    val thumbCacheKey = remember(video.taskId, resolvedRemoteThumb) {
+        ShoFastFormatters.thumbnailCacheKey(video.taskId, resolvedRemoteThumb)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -817,6 +821,12 @@ internal fun CleanHdPreviewCard(
                         AsyncImage(
                             model = ImageRequest.Builder(context)
                                 .data(thumbModel)
+                                .apply {
+                                    if (thumbCacheKey != null && thumbModel is String) {
+                                        diskCacheKey(thumbCacheKey)
+                                        memoryCacheKey(thumbCacheKey)
+                                    }
+                                }
                                 .diskCachePolicy(CachePolicy.ENABLED)
                                 .memoryCachePolicy(CachePolicy.ENABLED)
                                 .crossfade(true)

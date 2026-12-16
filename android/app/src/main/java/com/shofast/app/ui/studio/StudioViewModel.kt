@@ -68,12 +68,15 @@ class StudioViewModel @Inject constructor(
     private var productResolveJob: Job? = null
     private var submitJob: Job? = null
 
-    // Snapshot of original Edit Mode fields to detect media/device/schedule changes cleanly
+    // Snapshot of original Edit Mode fields & last fetched URL to detect changes cleanly
+    private var lastFetchedTiktokUrl: String? = null
+    private var hasFreshFetchInEdit: Boolean = false
     private var originalEditTiktokUrl: String? = null
     private var originalEditBackendTaskId: String? = null
     private var originalEditLocalFilePath: String? = null
     private var originalEditLocalThumbPath: String? = null
     private var originalEditTargetDeviceId: String? = null
+    private var originalEditScheduledAtUtc: String? = null
 
     init {
         observeAvailableDevices()
@@ -167,11 +170,14 @@ class StudioViewModel @Inject constructor(
 
     private fun applyEditItemToState(data: QueueItemWithProducts) {
         val item = data.item
+        lastFetchedTiktokUrl = item.tiktokUrl.trim()
+        hasFreshFetchInEdit = false
         originalEditTiktokUrl = item.tiktokUrl
         originalEditBackendTaskId = item.backendTaskId
         originalEditLocalFilePath = item.localFilePath
         originalEditLocalThumbPath = item.localThumbnailPath
         originalEditTargetDeviceId = item.targetDeviceId
+        originalEditScheduledAtUtc = CanonicalTimestamp.normalizeToUtc(item.scheduledAt)
 
         val scheduledWib = CanonicalTimestamp.parseToZoneOrNull(
             item.scheduledAt,
@@ -237,17 +243,8 @@ class StudioViewModel @Inject constructor(
     fun onTikTokUrlChanged(rawUrl: String) {
         _uiState.update { state ->
             val trimmedNew = rawUrl.trim()
-            val matchesOriginalEdit = state.isEditMode &&
-                !originalEditTiktokUrl.isNullOrBlank() &&
-                trimmedNew == originalEditTiktokUrl?.trim() &&
-                state.fetchedVideo?.taskId == originalEditBackendTaskId
-            val urlChangedAfterFetch = state.fetchedVideo != null &&
-                trimmedNew != state.tiktokUrl.trim()
-            val needsRefetch = when {
-                matchesOriginalEdit -> false
-                urlChangedAfterFetch -> true
-                else -> state.needsVideoRefetch
-            }
+            val needsRefetch = state.fetchedVideo != null &&
+                trimmedNew != lastFetchedTiktokUrl
             state.copy(
                 tiktokUrl = rawUrl,
                 tiktokUrlError = null,
@@ -312,6 +309,10 @@ class StudioViewModel @Inject constructor(
                     downloadUrl = res.downloadUrl,
                     fileHashSha256 = res.fileHashSha256,
                 )
+                lastFetchedTiktokUrl = validUrl
+                if (_uiState.value.isEditMode) {
+                    hasFreshFetchInEdit = true
+                }
                 _uiState.update {
                     it.copy(
                         isFetchingVideo = false,
@@ -656,12 +657,15 @@ class StudioViewModel @Inject constructor(
             try {
                 if (state.isEditMode && !state.editingQueueId.isNullOrBlank()) {
                     val queueId = state.editingQueueId
+                    val newScheduledAtUtc = CanonicalTimestamp.formatUtc(state.scheduledAtWib.toInstant())
                     val urlChanged = originalEditTiktokUrl != null &&
                         state.tiktokUrl.trim() != originalEditTiktokUrl?.trim()
-                    val taskChanged = originalEditBackendTaskId != null &&
-                        video.taskId != originalEditBackendTaskId
+                    val taskChanged = hasFreshFetchInEdit ||
+                        (originalEditBackendTaskId != null && video.taskId != originalEditBackendTaskId)
                     val targetDeviceChanged = originalEditTargetDeviceId != null &&
                         targetDeviceId != originalEditTargetDeviceId
+                    val scheduleChanged = originalEditScheduledAtUtc != null &&
+                        newScheduledAtUtc != originalEditScheduledAtUtc
                     val mediaInvalidated = urlChanged || taskChanged || targetDeviceChanged
 
                     val updateRequest = QueueItemUpdateRequestDto(
@@ -673,7 +677,7 @@ class StudioViewModel @Inject constructor(
                         videoTitle = video.title,
                         captionText = state.captionText.trim(),
                         hashtags = state.hashtags,
-                        scheduledAt = CanonicalTimestamp.formatUtc(state.scheduledAtWib.toInstant()),
+                        scheduledAt = newScheduledAtUtc,
                         products = productInputs,
                     )
 
@@ -690,7 +694,21 @@ class StudioViewModel @Inject constructor(
                             localFilePath = originalEditLocalFilePath,
                             localThumbnailPath = originalEditLocalThumbPath,
                         )
+                    } else if (scheduleChanged) {
+                        autopilotActionBridge.cancelScheduledAlarm(
+                            context = context,
+                            queueId = queueId,
+                        )
                     }
+
+                    hasFreshFetchInEdit = false
+                    originalEditTiktokUrl = updated.item.tiktokUrl
+                    originalEditBackendTaskId = updated.item.backendTaskId
+                    originalEditLocalFilePath = updated.item.localFilePath
+                    originalEditLocalThumbPath = updated.item.localThumbnailPath
+                    originalEditTargetDeviceId = updated.item.targetDeviceId
+                    originalEditScheduledAtUtc = CanonicalTimestamp.normalizeToUtc(updated.item.scheduledAt)
+                    lastFetchedTiktokUrl = updated.item.tiktokUrl.trim()
 
                     _uiState.update {
                         it.copy(
@@ -786,10 +804,13 @@ class StudioViewModel @Inject constructor(
         }
     }
 
-    fun dismissImmediateStubDialog(resetAfterDismiss: Boolean = true) {
-        if (resetAfterDismiss && !_uiState.value.isEditMode) {
+    fun dismissImmediateStubDialog(navigateToQueue: Boolean = true) {
+        if (!_uiState.value.isEditMode) {
+            // Post is already persisted on server + Room; always reset form to avoid accidental duplicate submit
             resetForm(showFeedback = false)
-            _uiState.update { it.copy(savedSuccessfully = true) }
+            if (navigateToQueue) {
+                _uiState.update { it.copy(savedSuccessfully = true) }
+            }
         } else {
             _uiState.update {
                 it.copy(
@@ -827,6 +848,15 @@ class StudioViewModel @Inject constructor(
         captionJob?.cancel()
         productResolveJob?.cancel()
         submitJob?.cancel()
+
+        lastFetchedTiktokUrl = null
+        hasFreshFetchInEdit = false
+        originalEditTiktokUrl = null
+        originalEditBackendTaskId = null
+        originalEditLocalFilePath = null
+        originalEditLocalThumbPath = null
+        originalEditTargetDeviceId = null
+        originalEditScheduledAtUtc = null
 
         val currentDevices = _uiState.value.availableDevices
         val currentDevId = securePrefs.getDeviceId()

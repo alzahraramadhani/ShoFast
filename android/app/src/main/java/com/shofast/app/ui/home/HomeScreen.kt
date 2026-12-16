@@ -486,9 +486,13 @@ private fun NextScheduleCard(
     val statusFg = if (isReady) ShoFastColors.StatusGreen else ShoFastColors.TextSecondary
 
     val localThumbFile = item.localThumbnailPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+    val resolvedRemoteThumb = ShoFastFormatters.resolveMediaUrl(item.thumbnailUrl, serverBaseUrl)
     val thumbModel: Any? = when {
         localThumbFile != null && localThumbFile.exists() -> localThumbFile
-        else -> ShoFastFormatters.resolveMediaUrl(item.thumbnailUrl, serverBaseUrl)
+        else -> resolvedRemoteThumb
+    }
+    val thumbCacheKey = remember(item.thumbnailTaskId, resolvedRemoteThumb) {
+        ShoFastFormatters.thumbnailCacheKey(item.thumbnailTaskId ?: item.backendTaskId, resolvedRemoteThumb)
     }
 
     Surface(
@@ -564,6 +568,12 @@ private fun NextScheduleCard(
                         AsyncImage(
                             model = ImageRequest.Builder(context)
                                 .data(thumbModel)
+                                .apply {
+                                    if (thumbCacheKey != null && thumbModel is String) {
+                                        diskCacheKey(thumbCacheKey)
+                                        memoryCacheKey(thumbCacheKey)
+                                    }
+                                }
                                 .diskCachePolicy(CachePolicy.ENABLED)
                                 .memoryCachePolicy(CachePolicy.ENABLED)
                                 .crossfade(true)
