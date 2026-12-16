@@ -26,6 +26,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import com.shofast.app.ui.home.HomeScreen
+import com.shofast.app.ui.studio.StudioScreen
 import com.shofast.app.ui.theme.ShoFastColors
 import com.shofast.app.ui.theme.ShoFastShapeTokens
 
@@ -70,12 +71,7 @@ fun ShoFastNavHost(
             )
         }
         composable(ShoFastRoutes.STUDIO) {
-            PhaseFourShellPlaceholder(
-                title = "Content Studio",
-                subtitle = "Route Studio siap. Implementasi StudioScreen dimulai di Micro-Step 5.2.",
-                primaryActionLabel = "Pengaturan Server",
-                onPrimaryAction = onOpenServerPairing,
-            )
+            StudioScreen()
         }
         composable(
             route = ShoFastRoutes.STUDIO_EDIT,

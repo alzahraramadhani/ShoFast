@@ -285,7 +285,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: `debug_node_dump` di sheet log harus tampil ter-redaksi (tidak ada nomor HP/email/saldo).
   - **Suggested Commit**: `feat(ui): implement homescreen with live permission status and logs`
 
-- [ ] **Micro-Step `5.2` — `StudioScreen` Part A (Fetch TikTok, Clean HD Card, Media3 Preview & AI Caption)**
+- [x] **Micro-Step `5.2` — `StudioScreen` Part A (Fetch TikTok, Clean HD Card, Media3 Preview & AI Caption)**
   - **Tujuan & File Target**: Membuat `StudioViewModel.kt`, `StudioScreen.kt` (Langkah 1–2), dan `VideoPreviewModal.kt` (Media3 ExoPlayer memakai signed URL + local thumbnail fallback).
   - **Pre-Flight Collision Risk**: ExoPlayer melepaskan surface/codec leak jika tidak di-`release()` pada `DisposableEffect`; clipboard paste yang kosong harus ditangani tanpa crash.
   - **Verification Gate**: Unit test state fetch TikTok + generate caption + edit hashtag chips + `./gradlew lintDebug assembleDebug`.
