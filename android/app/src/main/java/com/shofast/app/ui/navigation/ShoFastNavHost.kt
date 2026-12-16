@@ -71,7 +71,18 @@ fun ShoFastNavHost(
             )
         }
         composable(ShoFastRoutes.STUDIO) {
-            StudioScreen()
+            StudioScreen(
+                onOpenPermissionChecker = onOpenPermissionChecker,
+                onSavedNavigateToQueue = {
+                    navController.navigate(ShoFastRoutes.QUEUE) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                },
+            )
         }
         composable(
             route = ShoFastRoutes.STUDIO_EDIT,
@@ -79,11 +90,10 @@ fun ShoFastNavHost(
                 navArgument(ShoFastRoutes.STUDIO_EDIT_ARG) { type = NavType.StringType },
             ),
         ) {
-            PhaseFourShellPlaceholder(
-                title = "Edit Post di Studio",
-                subtitle = "Edit mode siap dan akan diaktifkan di Micro-Step 5.3.",
-                primaryActionLabel = "Kembali",
-                onPrimaryAction = { navController.popBackStack() },
+            StudioScreen(
+                onOpenPermissionChecker = onOpenPermissionChecker,
+                onNavigateBack = { navController.popBackStack() },
+                onSavedNavigateToQueue = { navController.popBackStack() },
             )
         }
         composable(ShoFastRoutes.QUEUE) {

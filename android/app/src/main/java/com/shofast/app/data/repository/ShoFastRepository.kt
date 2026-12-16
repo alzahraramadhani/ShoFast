@@ -1,29 +1,35 @@
 package com.shofast.app.data.repository
 
 import com.shofast.app.data.local.CanonicalTimestamp
+import com.shofast.app.data.local.DeviceDirectoryCache
 import com.shofast.app.data.local.DeviceSettingsDao
 import com.shofast.app.data.local.DeviceSettingsEntity
 import com.shofast.app.data.local.LogDao
 import com.shofast.app.data.local.LogEntity
+import com.shofast.app.data.local.PairedDeviceSummary
 import com.shofast.app.data.local.PendingSyncDao
 import com.shofast.app.data.local.PendingSyncEntity
 import com.shofast.app.data.local.ProductEntity
 import com.shofast.app.data.local.QueueDao
 import com.shofast.app.data.local.QueueEntity
 import com.shofast.app.data.local.QueueItemWithProducts
+import com.shofast.app.data.local.toSummary
 import com.shofast.app.data.remote.ShoFastApiClient
 import com.shofast.app.data.remote.dto.AutomationLogResponseDto
 import com.shofast.app.data.remote.dto.DeviceSettingsResponseDto
 import com.shofast.app.data.remote.dto.OfflineMutationDto
 import com.shofast.app.data.remote.dto.OfflineSyncBatchRequestDto
 import com.shofast.app.data.remote.dto.QueueItemResponseDto
+import com.shofast.app.data.remote.dto.QueueItemUpdateRequestDto
 import com.shofast.app.data.remote.dto.QueueProductResponseDto
+import com.shofast.app.data.remote.dto.SingleQueueCreateRequestDto
 import com.shofast.app.data.security.LogRedactor
 import com.shofast.app.data.security.SecurePrefsManager
 import com.shofast.app.domain.scheduler.LocalRandomRescheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.json.Json
@@ -58,7 +64,108 @@ class ShoFastRepository @Inject constructor(
     private val securePrefs: SecurePrefsManager,
     private val localRescheduler: LocalRandomRescheduler,
     private val json: Json,
+    private val deviceDirectoryCache: DeviceDirectoryCache,
 ) {
+
+    constructor(
+        apiClient: ShoFastApiClient,
+        queueDao: QueueDao,
+        deviceSettingsDao: DeviceSettingsDao,
+        logDao: LogDao,
+        pendingSyncDao: PendingSyncDao,
+        securePrefs: SecurePrefsManager,
+        localRescheduler: LocalRandomRescheduler,
+        json: Json,
+    ) : this(
+        apiClient = apiClient,
+        queueDao = queueDao,
+        deviceSettingsDao = deviceSettingsDao,
+        logDao = logDao,
+        pendingSyncDao = pendingSyncDao,
+        securePrefs = securePrefs,
+        localRescheduler = localRescheduler,
+        json = json,
+        deviceDirectoryCache = DeviceDirectoryCache.inMemory(json),
+    )
+
+    fun observeAvailableDevices(): Flow<List<PairedDeviceSummary>> =
+        combine(
+            deviceDirectoryCache.devicesFlow,
+            securePrefs.currentDeviceIdFlow,
+        ) { cached, currentDeviceId ->
+            val currentSummary = currentDeviceId?.takeIf { it.isNotBlank() }?.let { id ->
+                PairedDeviceSummary(
+                    id = id,
+                    deviceName = securePrefs.getDeviceName().orEmpty().ifBlank { "Perangkat Ini" },
+                    shopeeAccountLabel = securePrefs.getShopeeAccountLabel().orEmpty(),
+                    isActive = true,
+                )
+            }
+            val merged = buildList {
+                if (cached.isNotEmpty()) {
+                    addAll(cached)
+                    if (currentSummary != null && cached.none { it.id == currentSummary.id }) {
+                        add(0, currentSummary)
+                    }
+                } else if (currentSummary != null) {
+                    add(currentSummary)
+                }
+            }
+            // Place current device first for predictable UX
+            if (currentDeviceId.isNullOrBlank()) {
+                merged
+            } else {
+                merged.sortedByDescending { it.id == currentDeviceId }
+            }
+        }
+
+    suspend fun refreshDevicesFromServer(): List<PairedDeviceSummary> {
+        val response = apiClient.listDevices()
+        val summaries = response.items
+            .filter { it.isActive }
+            .map { it.toSummary() }
+        deviceDirectoryCache.saveDevices(summaries)
+        return summaries
+    }
+
+    suspend fun getQueueItemWithProducts(queueId: String): QueueItemWithProducts? =
+        queueDao.getQueueWithProducts(queueId)
+
+    suspend fun fetchQueueItemDetail(queueId: String): QueueItemWithProducts {
+        val dto = apiClient.getQueueItem(queueId)
+        val existing = queueDao.getQueueWithProducts(queueId)?.item
+        val entity = dto.toEntity(
+            existingLocalFilePath = existing?.localFilePath,
+            existingLocalThumbPath = existing?.localThumbnailPath,
+        )
+        val products = dto.products.map { it.toEntity() }
+        queueDao.replaceQueueItemWithProducts(entity, products)
+        return QueueItemWithProducts(entity, products)
+    }
+
+    suspend fun createSingleQueueItem(request: SingleQueueCreateRequestDto): QueueItemWithProducts {
+        val dto = apiClient.createSingleQueueItem(request)
+        val entity = dto.toEntity()
+        val products = dto.products.map { it.toEntity() }
+        queueDao.replaceQueueItemWithProducts(entity, products)
+        return QueueItemWithProducts(entity, products)
+    }
+
+    suspend fun updateQueueItem(
+        queueId: String,
+        request: QueueItemUpdateRequestDto,
+        clearLocalMedia: Boolean = false,
+    ): QueueItemWithProducts {
+        val dto = apiClient.updateQueueItem(queueId, request)
+        val existing = queueDao.getQueueWithProducts(queueId)?.item
+        val entity = dto.toEntity(
+            existingLocalFilePath = if (clearLocalMedia) null else existing?.localFilePath,
+            existingLocalThumbPath = if (clearLocalMedia) null else existing?.localThumbnailPath,
+        )
+        val products = dto.products.map { it.toEntity() }
+        queueDao.replaceQueueItemWithProducts(entity, products)
+        return QueueItemWithProducts(entity, products)
+    }
 
     fun observeAllQueue(): Flow<List<QueueItemWithProducts>> = queueDao.observeAllQueueWithProducts()
 

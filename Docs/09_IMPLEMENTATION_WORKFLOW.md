@@ -292,7 +292,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: Validasi klien ringan URL TikTok sebelum kirim ke backend; ExoPlayer hanya stream signed URL terotorisasi.
   - **Suggested Commit**: `feat(ui): implement studio part a tiktok fetch media3 preview and ai caption`
 
-- [ ] **Micro-Step `5.3` — `StudioScreen` Part B (Target HP A53/A54, 1–6 Produk, Jadwal WIB & Edit Mode)**
+- [x] **Micro-Step `5.3` — `StudioScreen` Part B (Target HP A53/A54, 1–6 Produk, Jadwal WIB & Edit Mode)**
   - **Tujuan & File Target**: Melengkapi `StudioScreen.kt` & `StudioViewModel.kt` (Langkah 3–4: selector Target HP A53/A54, `AddProductBottomSheet` maks 6 produk, WIB DateTimePicker, toggle `Posting Langsung Sekarang` dengan subteks Autopilot Accessibility, Create/Edit mode).
   - **Pre-Flight Collision Risk**: Edit post yang sudah punya file staging/alarm lama wajib membatalkan alarm lama dan mengganti/menghapus MP4 staging lama jika URL video berubah; batas 6 produk harus terkunci di UI.
   - **Verification Gate**: Unit test batas 1–6 produk, Edit Mode update, dan alur *Posting Langsung* + `./gradlew testDebugUnitTest assembleDebug`.

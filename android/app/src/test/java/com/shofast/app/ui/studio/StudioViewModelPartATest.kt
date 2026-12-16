@@ -1,14 +1,24 @@
 package com.shofast.app.ui.studio
 
+import android.content.Context
+import androidx.lifecycle.SavedStateHandle
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
+import com.shofast.app.data.local.DeviceDirectoryCache
+import com.shofast.app.data.local.ShoFastDatabase
 import com.shofast.app.data.remote.ShoFastApiClient
+import com.shofast.app.data.repository.ShoFastRepository
 import com.shofast.app.data.security.EncryptedKeyValueBackend
 import com.shofast.app.data.security.SecurePrefsManager
 import com.shofast.app.data.security.ServerUrlValidator
+import com.shofast.app.domain.autopilot.Phase5AutopilotActionBridge
+import com.shofast.app.domain.permissions.DevicePermissionChecker
+import com.shofast.app.domain.scheduler.LocalRandomRescheduler
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -39,8 +49,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class StudioViewModelPartATest {
 
     private class MapBackend : EncryptedKeyValueBackend {
@@ -59,6 +74,7 @@ class StudioViewModelPartATest {
         }
     }
 
+    private lateinit var db: ShoFastDatabase
     private lateinit var prefs: SecurePrefsManager
     private val json = Json {
         ignoreUnknownKeys = true
@@ -80,16 +96,35 @@ class StudioViewModelPartATest {
             deviceName = "Samsung A53",
             shopeeAccountLabel = "Akun 1",
         )
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, ShoFastDatabase::class.java)
+            .allowMainThreadQueries()
+            .setQueryExecutor { it.run() }
+            .setTransactionExecutor { it.run() }
+            .build()
     }
 
     @After
     fun tearDown() {
+        db.close()
         Dispatchers.resetMain()
     }
 
     @Test
     fun emptyClipboardPasteAndInvalidTikTokUrlNeverCallBackend() {
-        val vm = buildViewModel { error("Network must not be called") }
+        var fetchCalled = false
+        val vm = buildViewModel { request ->
+            if (request.url.encodedPath == "/api/v1/devices") {
+                respond(
+                    content = """{"items":[]}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+            } else {
+                fetchCalled = true
+                error("Network must not be called for invalid URL")
+            }
+        }
 
         vm.onPasteTikTokUrl(null)
         assertTrue(vm.uiState.value.feedbackMessage!!.contains("Clipboard kosong"))
@@ -98,6 +133,7 @@ class StudioViewModelPartATest {
         vm.fetchTikTokVideo()
         assertNotNull(vm.uiState.value.tiktokUrlError)
         assertNull(vm.uiState.value.fetchedVideo)
+        assertFalse(fetchCalled)
     }
 
     @Test
@@ -105,6 +141,12 @@ class StudioViewModelPartATest {
         val sig64 = "b".repeat(64)
         val vm = buildViewModel { request ->
             when (request.url.encodedPath) {
+                "/api/v1/devices" -> respond(
+                    content = """{"items":[]}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
                 "/api/v1/tiktok/fetch" -> respond(
                     content = """
                         {
@@ -200,6 +242,23 @@ class StudioViewModelPartATest {
             install(HttpTimeout)
         }
         val api = ShoFastApiClient(client, prefs, ServerUrlValidator())
-        return StudioViewModel(apiClient = api, securePrefs = prefs)
+        val repo = ShoFastRepository(
+            apiClient = api,
+            queueDao = db.queueDao(),
+            deviceSettingsDao = db.deviceSettingsDao(),
+            logDao = db.logDao(),
+            pendingSyncDao = db.pendingSyncDao(),
+            securePrefs = prefs,
+            localRescheduler = LocalRandomRescheduler(),
+            json = json,
+            deviceDirectoryCache = DeviceDirectoryCache.inMemory(json),
+        )
+        return StudioViewModel(
+            apiClient = api,
+            repository = repo,
+            securePrefs = prefs,
+            autopilotActionBridge = Phase5AutopilotActionBridge(DevicePermissionChecker(), prefs),
+            savedStateHandle = SavedStateHandle(),
+        )
     }
 }

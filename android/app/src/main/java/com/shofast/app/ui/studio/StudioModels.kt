@@ -1,5 +1,9 @@
 package com.shofast.app.ui.studio
 
+import com.shofast.app.data.local.PairedDeviceSummary
+import com.shofast.app.domain.scheduler.LocalRandomRescheduler
+import java.time.ZonedDateTime
+
 data class FetchedTikTokVideo(
     val taskId: String,
     val tiktokVideoId: String?,
@@ -31,7 +35,12 @@ data class StudioProductItem(
 
 data class StudioUiState(
     val isEditMode: Boolean = false,
+    val isLoadingEditItem: Boolean = false,
     val editingQueueId: String? = null,
+    val editingVersion: Int = 1,
+    val availableDevices: List<PairedDeviceSummary> = emptyList(),
+    val currentDeviceId: String? = null,
+    val selectedTargetDeviceId: String? = null,
     val tiktokUrl: String = "",
     val tiktokUrlError: String? = null,
     val isFetchingVideo: Boolean = false,
@@ -42,6 +51,14 @@ data class StudioUiState(
     val captionText: String = "",
     val hashtags: List<String> = emptyList(),
     val products: List<StudioProductItem> = emptyList(),
+    val isResolvingProduct: Boolean = false,
+    val productSheetError: String? = null,
+    val scheduledAtWib: ZonedDateTime = defaultScheduleWib(),
+    val isImmediate: Boolean = false,
+    val isSubmitting: Boolean = false,
+    val savedSuccessfully: Boolean = false,
+    val immediateStubDialogMessage: String? = null,
+    val promptOpenPermissions: Boolean = false,
     val showVideoPreviewModal: Boolean = false,
     val serverBaseUrl: String? = null,
     val errorMessage: String? = null,
@@ -52,6 +69,18 @@ data class StudioUiState(
 
     val canGenerateCaption: Boolean
         get() = products.isNotEmpty() && hasValidVideoTitle && !isGeneratingCaption
+
+    val canAddMoreProducts: Boolean
+        get() = products.size < StudioViewModel.MAX_PRODUCTS
+
+    val canSubmit: Boolean
+        get() = !isSubmitting &&
+            !isFetchingVideo &&
+            !isLoadingEditItem &&
+            fetchedVideo != null &&
+            !needsVideoRefetch &&
+            products.size in 1..StudioViewModel.MAX_PRODUCTS &&
+            !selectedTargetDeviceId.isNullOrBlank()
 
     val fullCaptionForClipboard: String
         get() = buildString {
@@ -64,4 +93,10 @@ data class StudioUiState(
                 append(hashtags.joinToString(" "))
             }
         }
+
+    companion object {
+        fun defaultScheduleWib(
+            nowWib: ZonedDateTime = ZonedDateTime.now(LocalRandomRescheduler.WIB_ZONE),
+        ): ZonedDateTime = nowWib.plusHours(1).withSecond(0).withNano(0)
+    }
 }
