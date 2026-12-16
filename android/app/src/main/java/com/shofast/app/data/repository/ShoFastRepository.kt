@@ -167,6 +167,73 @@ class ShoFastRepository @Inject constructor(
         return QueueItemWithProducts(entity, products)
     }
 
+    /**
+     * Reschedules a queue item to a new random WIB slot (>=45m cooldown).
+     * Uses FastAPI online when reachable; falls back to offline LocalRandomRescheduler
+     * when PC/VPS is unreachable, while preserving staged local MP4 files.
+     */
+    suspend fun rescheduleQueueItemRandom(queueId: String): ZonedDateTime {
+        val existing = queueDao.getQueueWithProducts(queueId)?.item
+        if (securePrefs.isPaired()) {
+            try {
+                val dto = apiClient.rescheduleQueueItem(
+                    queueId = queueId,
+                    request = com.shofast.app.data.remote.dto.QueueRescheduleRequestDto(
+                        expectedVersion = existing?.version,
+                    ),
+                )
+                val entity = dto.toEntity(
+                    existingLocalFilePath = existing?.localFilePath,
+                    existingLocalThumbPath = existing?.localThumbnailPath,
+                )
+                queueDao.replaceQueueItemWithProducts(entity, dto.products.map { it.toEntity() })
+                return CanonicalTimestamp.parseToZoneOrNull(
+                    entity.scheduledAt,
+                    LocalRandomRescheduler.WIB_ZONE,
+                ) ?: ZonedDateTime.now(LocalRandomRescheduler.WIB_ZONE)
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: com.shofast.app.data.remote.ShoFastApiException) {
+                throw ex
+            } catch (_: Exception) {
+                // Server unreachable -> offline-first local random reschedule
+            }
+        }
+        return rescheduleLocallyOnOverlayCancel(queueId)
+    }
+
+    suspend fun retryQueueItem(queueId: String): QueueItemWithProducts {
+        val existing = queueDao.getQueueWithProducts(queueId)?.item
+        val dto = apiClient.retryQueueItem(queueId)
+        val entity = dto.toEntity(
+            existingLocalFilePath = existing?.localFilePath,
+            existingLocalThumbPath = existing?.localThumbnailPath,
+        )
+        val products = dto.products.map { it.toEntity() }
+        queueDao.replaceQueueItemWithProducts(entity, products)
+        return QueueItemWithProducts(entity, products)
+    }
+
+    /**
+     * Deletes a queue item on FastAPI (if paired) and cleans up Room + orphaned pending mutations.
+     * Returns the deleted local entity so callers can also cancel alarms and remove staging files.
+     */
+    suspend fun deleteQueueItem(queueId: String): QueueEntity? {
+        val existing = queueDao.getQueueWithProducts(queueId)?.item
+        if (securePrefs.isPaired()) {
+            try {
+                apiClient.deleteQueueItem(queueId)
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: com.shofast.app.data.remote.ShoFastApiException) {
+                if (ex.statusCode != 404) throw ex
+            }
+        }
+        pendingSyncDao.deleteQueueMutationsForItem(queueId)
+        queueDao.deleteQueueItem(queueId)
+        return existing
+    }
+
     fun observeAllQueue(): Flow<List<QueueItemWithProducts>> = queueDao.observeAllQueueWithProducts()
 
     @OptIn(ExperimentalCoroutinesApi::class)

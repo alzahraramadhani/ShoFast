@@ -306,7 +306,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: Enforce batas maksimal 50 baris per batch dan cooldown `>= 45` menit di UI maupun ViewModel.
   - **Suggested Commit**: `feat(ui): implement batchscreen with live parser and async progress`
 
-- [ ] **Micro-Step `5.5` — `QueueScreen` (4 Tab, Filter HP, Thumbnail Lokal, Aksi `⋮` & FAB)**
+- [x] **Micro-Step `5.5` — `QueueScreen` (4 Tab, Filter HP, Thumbnail Lokal, Aksi `⋮` & FAB)**
   - **Tujuan & File Target**: Membuat `QueueViewModel.kt` dan `QueueScreen.kt` (4 filter tab + counter, filter perangkat `HP Ini` / `Semua HP`, kartu dengan thumbnail tercache lokal, menu `⋮`: Jalankan Sekarang, Edit di Studio, Reschedule, Retry, Hapus + cleanup lokal & alarm, plus FAB `+ Tambah Video`).
   - **Pre-Flight Collision Risk**: Thumbnail `tiktokcdn.com` mati -> wajib pakai endpoint `/api/v1/thumbnails/{task_id}` yang di-cache Coil ke disk lokal HP; hapus antrean wajib membatalkan `ExactAlarm` dan menghapus file staging agar tidak jadi *orphan*.
   - **Verification Gate**: Unit test filter tab/perangkat & aksi hapus/reschedule + `./gradlew lintDebug testDebugUnitTest assembleDebug`.
