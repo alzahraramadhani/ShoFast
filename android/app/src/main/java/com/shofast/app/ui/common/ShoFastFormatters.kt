@@ -132,17 +132,19 @@ object ShoFastFormatters {
         return "Rp ${nf.format(amount)}"
     }
 
-    private const val SIGNED_VIDEO_DOWNLOAD_PREFIX = "/api/v1/videos/download/"
-    private const val SIGNED_THUMBNAIL_PREFIX = "/api/v1/thumbnails/"
+    private val SHOFAST_MEDIA_PATH_REGEX =
+        Regex("^/api/v1/(?:videos/download|thumbnails)/[a-zA-Z0-9_-]+$")
 
     /**
      * Resolves a backend-provided signed media URL (absolute or relative) safely.
      *
-     * For ShoFast signed media paths (`/api/v1/videos/download/...` and `/api/v1/thumbnails/...`),
-     * rewrites `scheme://host:port` to the phone's configured `serverBaseUrl` while preserving
-     * `rawPath` and `?exp=&sig=` (HMAC signatures in `media_signer.py` are host-agnostic).
-     * This prevents `localhost` / LAN / Tailscale host mismatches from breaking ExoPlayer or Coil
-     * while leaving external CDN URLs (e.g., Shopee product thumbnails) untouched.
+     * For ShoFast signed media paths (`/api/v1/videos/download/{task_id}` and
+     * `/api/v1/thumbnails/{task_id}`), rewrites `scheme://host:port` (plus any configured
+     * reverse-proxy subpath) to the phone's configured `serverBaseUrl` while preserving the clean
+     * media path and host-agnostic `?exp=&sig=` query params (`media_signer.py`).
+     *
+     * External CDN URLs (e.g., Shopee product thumbnails), userinfo-spoofed URLs, and traversal
+     * or multi-segment paths are never rewritten onto the authenticated server origin.
      */
     fun resolveMediaUrl(rawUrl: String?, serverBaseUrl: String?): String? {
         val cleaned = rawUrl?.trim().orEmpty()
@@ -158,11 +160,7 @@ object ShoFastFormatters {
             } catch (_: Exception) {
                 return cleaned
             }
-            val rawPath = parsed.rawPath.orEmpty()
-            val isShoFastMediaPath =
-                rawPath.startsWith(SIGNED_VIDEO_DOWNLOAD_PREFIX) ||
-                    rawPath.startsWith(SIGNED_THUMBNAIL_PREFIX)
-            if (!isShoFastMediaPath) {
+            if (!parsed.rawUserInfo.isNullOrEmpty()) {
                 return cleaned
             }
             val baseUri = try {
@@ -178,10 +176,27 @@ object ShoFastFormatters {
             ) {
                 return cleaned
             }
+            val basePath = baseUri.rawPath.orEmpty().trimEnd('/')
+            val rawPath = parsed.rawPath.orEmpty()
+            val mediaPath = when {
+                SHOFAST_MEDIA_PATH_REGEX.matches(rawPath) -> rawPath
+                basePath.isNotEmpty() &&
+                    rawPath.startsWith(basePath) &&
+                    SHOFAST_MEDIA_PATH_REGEX.matches(rawPath.removePrefix(basePath)) -> {
+                    rawPath.removePrefix(basePath)
+                }
+
+                else -> return cleaned
+            }
+            val formattedHost = if (baseHost.contains(':') && !baseHost.startsWith("[")) {
+                "[$baseHost]"
+            } else {
+                baseHost
+            }
             val basePort = if (baseUri.port != -1) ":${baseUri.port}" else ""
-            val baseOrigin = "$baseScheme://$baseHost$basePort"
+            val normalizedBase = "$baseScheme://$formattedHost$basePort$basePath"
             val querySuffix = parsed.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
-            return "$baseOrigin$rawPath$querySuffix"
+            return "$normalizedBase$mediaPath$querySuffix"
         }
 
         if (base.isEmpty()) return null

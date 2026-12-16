@@ -45,6 +45,29 @@ class OriginScopedAuthInterceptor(
     companion object {
         private const val HEADER_AUTHORIZATION = "Authorization"
 
+        /**
+         * Wire-level OkHttp network interceptor companion that strips `Authorization` if a server
+         * redirect moves the request off the configured ShoFast origin or outside `<base>/api/v1/`
+         * (e.g., same-host redirect from `/api/v1/thumbnails/...` to `/public/...`, where OkHttp's
+         * built-in cross-host redirect stripping does not trigger).
+         */
+        fun redirectStripNetworkInterceptor(
+            serverBaseUrlProvider: () -> String?,
+        ): Interceptor = Interceptor { chain ->
+            val request = chain.request()
+            if (request.header(HEADER_AUTHORIZATION) != null &&
+                !shouldAttachBearer(request.url, serverBaseUrlProvider())
+            ) {
+                chain.proceed(
+                    request.newBuilder()
+                        .removeHeader(HEADER_AUTHORIZATION)
+                        .build(),
+                )
+            } else {
+                chain.proceed(request)
+            }
+        }
+
         internal fun shouldAttachBearer(
             requestUrl: HttpUrl,
             serverBaseUrlRaw: String?,

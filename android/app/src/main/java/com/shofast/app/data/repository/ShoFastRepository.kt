@@ -151,7 +151,7 @@ class ShoFastRepository @Inject constructor(
 
     suspend fun createSingleQueueItem(request: SingleQueueCreateRequestDto): QueueItemWithProducts {
         val dto = apiClient.createSingleQueueItem(request)
-        val entity = dto.toEntity()
+        val entity = mapServerQueueDto(dto = dto, existing = null)
         val products = dto.products.map { it.toEntity() }
         queueDao.replaceQueueItemWithProducts(entity, products)
         return QueueItemWithProducts(entity, products)
@@ -281,6 +281,7 @@ class ShoFastRepository @Inject constructor(
     suspend fun refreshQueueFromServer(deviceId: String? = null): List<QueueEntity> {
         val fetchedDtos = LinkedHashMap<String, QueueItemResponseDto>()
         var offset = 0
+        var firstTotal: Int? = null
         var lastTotal = 0
         var reachedEnd = false
 
@@ -290,6 +291,9 @@ class ShoFastRepository @Inject constructor(
                 limit = QUEUE_REFRESH_PAGE_SIZE,
                 offset = offset,
             )
+            if (firstTotal == null) {
+                firstTotal = response.total
+            }
             lastTotal = response.total
             for (dto in response.items) {
                 fetchedDtos[dto.id] = dto
@@ -316,8 +320,9 @@ class ShoFastRepository @Inject constructor(
             queueDao.replaceQueueItemWithProducts(entity, products)
             entities.add(entity)
         }
-        // Reconcile items deleted on server/another device only when pagination reached the full dataset
-        if (reachedEnd && lastTotal <= offset) {
+        // Reconcile items deleted on server/another device only when pagination reached a consistent full dataset
+        val totalStableAcrossPages = firstTotal == null || firstTotal == lastTotal
+        if (reachedEnd && lastTotal <= offset && totalStableAcrossPages) {
             val localScopedIds = if (deviceId.isNullOrBlank()) {
                 queueDao.getAllQueueIds()
             } else {
@@ -678,14 +683,26 @@ class ShoFastRepository @Inject constructor(
         )
     }
 
-    private fun shouldPreserveLocalMedia(
+    private fun shouldPreserveLocalVideo(
         existing: QueueEntity?,
         incoming: QueueItemResponseDto,
     ): Boolean {
         if (existing == null) return false
+        val hashUnchanged = existing.fileHashSha256 == null ||
+            incoming.fileHashSha256 == existing.fileHashSha256
         return incoming.backendTaskId == existing.backendTaskId &&
             incoming.targetDeviceId == existing.targetDeviceId &&
-            incoming.tiktokUrl == existing.tiktokUrl
+            incoming.tiktokUrl == existing.tiktokUrl &&
+            hashUnchanged
+    }
+
+    private fun shouldPreserveLocalThumbnail(
+        existing: QueueEntity?,
+        incoming: QueueItemResponseDto,
+    ): Boolean {
+        if (existing == null) return false
+        return shouldPreserveLocalVideo(existing, incoming) &&
+            incoming.thumbnailTaskId == existing.thumbnailTaskId
     }
 
     private fun mapServerQueueDto(
@@ -693,12 +710,16 @@ class ShoFastRepository @Inject constructor(
         existing: QueueEntity?,
         forceClearLocalMedia: Boolean = false,
     ): QueueEntity {
-        val mediaChanged = existing != null && !shouldPreserveLocalMedia(existing, dto)
-        val invalidateLocal = forceClearLocalMedia || mediaChanged
+        val currentDeviceId = securePrefs.getDeviceId()?.takeIf { it.isNotBlank() }
+        val isOwnedByCurrentDevice = currentDeviceId != null && dto.targetDeviceId == currentDeviceId
+        val videoChanged = existing != null && !shouldPreserveLocalVideo(existing, dto)
+        val thumbChanged = existing != null && !shouldPreserveLocalThumbnail(existing, dto)
+        val invalidateLocalVideo = forceClearLocalMedia || videoChanged || !isOwnedByCurrentDevice
+        val invalidateLocalThumb = forceClearLocalMedia || thumbChanged
         return dto.toEntity(
-            existingLocalFilePath = if (invalidateLocal) null else existing?.localFilePath,
-            existingLocalThumbPath = if (invalidateLocal) null else existing?.localThumbnailPath,
-            allowServerLocalFilePath = !invalidateLocal,
+            existingLocalFilePath = if (invalidateLocalVideo) null else existing?.localFilePath,
+            existingLocalThumbPath = if (invalidateLocalThumb) null else existing?.localThumbnailPath,
+            allowServerLocalFilePath = !invalidateLocalVideo && isOwnedByCurrentDevice,
         )
     }
 

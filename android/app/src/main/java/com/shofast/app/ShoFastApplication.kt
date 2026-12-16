@@ -18,21 +18,36 @@ class ShoFastApplication : Application(), ImageLoaderFactory {
     lateinit var securePrefsManager: Lazy<SecurePrefsManager>
 
     override fun newImageLoader(): ImageLoader {
-        val okHttpClient = OkHttpClient.Builder()
+        val okHttpClient = buildCoilOkHttpClient(
+            serverBaseUrlProvider = { securePrefsManager.get().getServerBaseUrl() },
+            deviceTokenProvider = { securePrefsManager.get().getDeviceToken() },
+        )
+
+        return ImageLoader.Builder(this)
+            .okHttpClient(okHttpClient)
+            .respectCacheHeaders(false)
+            .build()
+    }
+
+    companion object {
+        internal fun buildCoilOkHttpClient(
+            serverBaseUrlProvider: () -> String?,
+            deviceTokenProvider: () -> String?,
+        ): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .addInterceptor(
                 OriginScopedAuthInterceptor(
-                    serverBaseUrlProvider = { securePrefsManager.get().getServerBaseUrl() },
-                    deviceTokenProvider = { securePrefsManager.get().getDeviceToken() },
+                    serverBaseUrlProvider = serverBaseUrlProvider,
+                    deviceTokenProvider = deviceTokenProvider,
                 ),
             )
-            .build()
-
-        return ImageLoader.Builder(this)
-            .okHttpClient(okHttpClient)
-            .respectCacheHeaders(false)
+            .addNetworkInterceptor(
+                OriginScopedAuthInterceptor.redirectStripNetworkInterceptor(
+                    serverBaseUrlProvider = serverBaseUrlProvider,
+                ),
+            )
             .build()
     }
 }

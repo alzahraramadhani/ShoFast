@@ -1158,6 +1158,244 @@ class ShoFastRepositorySyncTest {
         )
     }
 
+    @Test
+    fun refreshNeverImportsOtherDeviceLocalFilePathAndInvalidatesOnHashOrThumbnailTaskChange() = runTest {
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-hash-changed",
+                seq = 80L,
+                deviceId = deviceA53,
+                scheduledAt = "2026-12-05T10:00:00+07:00",
+                localFilePath = "/staging/old_hash.mp4",
+                status = "ready",
+                version = 1,
+            ).copy(
+                backendTaskId = "sf_task_hash_0001",
+                thumbnailTaskId = "sf_thumb_hash_001",
+                fileHashSha256 = "a".repeat(64),
+                localThumbnailPath = "/staging/old_hash.webp",
+            ),
+        )
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-thumb-changed",
+                seq = 81L,
+                deviceId = deviceA53,
+                scheduledAt = "2026-12-05T11:00:00+07:00",
+                localFilePath = "/staging/keep_video.mp4",
+                status = "ready",
+                version = 1,
+            ).copy(
+                backendTaskId = "sf_task_thumb_001",
+                thumbnailTaskId = "sf_thumb_old_0001",
+                fileHashSha256 = "c".repeat(64),
+                localThumbnailPath = "/staging/old_thumb.webp",
+            ),
+        )
+
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/queue", request.url.encodedPath)
+            respond(
+                content = """
+                    {
+                      "items": [
+                        {
+                          "id": "q-a54-foreign-path",
+                          "sequence_number": 79,
+                          "owner_id": "owner-1",
+                          "target_device_id": "$deviceA54",
+                          "tiktok_url": "https://vt.tiktok.com/a54-video",
+                          "video_title": "Video A54",
+                          "video_duration_sec": 25,
+                          "video_size_bytes": 1024,
+                          "backend_task_id": "sf_task_a54_00001",
+                          "local_file_path": "/storage/emulated/0/Android/data/com.shofast.app/files/staging/a54_only.mp4",
+                          "caption_text": "",
+                          "hashtags": [],
+                          "is_immediate": false,
+                          "scheduled_at": "2026-12-05T09:00:00+07:00",
+                          "status": "ready",
+                          "retry_count": 0,
+                          "version": 1,
+                          "products": [],
+                          "created_at": "2026-12-05T08:00:00Z",
+                          "updated_at": "2026-12-05T08:00:00Z"
+                        },
+                        {
+                          "id": "q-hash-changed",
+                          "sequence_number": 80,
+                          "owner_id": "owner-1",
+                          "target_device_id": "$deviceA53",
+                          "tiktok_url": "https://vt.tiktok.com/q-hash-changed",
+                          "video_title": "Reprocessed Hash",
+                          "video_duration_sec": 30,
+                          "video_size_bytes": 1000,
+                          "backend_task_id": "sf_task_hash_0001",
+                          "thumbnail_task_id": "sf_thumb_hash_001",
+                          "file_hash_sha256": "${"b".repeat(64)}",
+                          "local_file_path": "/staging/old_hash.mp4",
+                          "caption_text": "",
+                          "hashtags": [],
+                          "is_immediate": false,
+                          "scheduled_at": "2026-12-05T10:00:00+07:00",
+                          "status": "scheduled",
+                          "retry_count": 0,
+                          "version": 2,
+                          "products": [],
+                          "created_at": "2026-12-05T08:00:00Z",
+                          "updated_at": "2026-12-05T09:00:00Z"
+                        },
+                        {
+                          "id": "q-thumb-changed",
+                          "sequence_number": 81,
+                          "owner_id": "owner-1",
+                          "target_device_id": "$deviceA53",
+                          "tiktok_url": "https://vt.tiktok.com/q-thumb-changed",
+                          "video_title": "Thumb Replaced",
+                          "video_duration_sec": 30,
+                          "video_size_bytes": 1000,
+                          "backend_task_id": "sf_task_thumb_001",
+                          "thumbnail_task_id": "sf_thumb_new_0002",
+                          "file_hash_sha256": "${"c".repeat(64)}",
+                          "caption_text": "",
+                          "hashtags": [],
+                          "is_immediate": false,
+                          "scheduled_at": "2026-12-05T11:00:00+07:00",
+                          "status": "ready",
+                          "retry_count": 0,
+                          "version": 2,
+                          "products": [],
+                          "created_at": "2026-12-05T08:00:00Z",
+                          "updated_at": "2026-12-05T09:00:00Z"
+                        }
+                      ],
+                      "total": 3,
+                      "counts_by_tab": {"scheduled": 3, "processing": 0, "completed": 0, "failed": 0},
+                      "server_time": "2026-12-05T09:05:00Z"
+                    }
+                """.trimIndent(),
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        }
+
+        val repo = createRepository(engine)
+        repo.refreshQueueFromServer()
+
+        val foreignItem = db.queueDao().getQueueWithProducts("q-a54-foreign-path")!!.item
+        assertNull("Another device's local_file_path must never be stored in this phone's Room", foreignItem.localFilePath)
+
+        val hashChanged = db.queueDao().getQueueWithProducts("q-hash-changed")!!.item
+        assertNull("Changed fileHashSha256 must invalidate localFilePath", hashChanged.localFilePath)
+        assertNull("Changed fileHashSha256 must invalidate localThumbnailPath", hashChanged.localThumbnailPath)
+
+        val thumbChanged = db.queueDao().getQueueWithProducts("q-thumb-changed")!!.item
+        assertEquals("/staging/keep_video.mp4", thumbChanged.localFilePath)
+        assertNull("Changed thumbnailTaskId must invalidate localThumbnailPath", thumbChanged.localThumbnailPath)
+    }
+
+    @Test
+    fun refreshSkipsStaleDeletionPruningWhenServerTotalShiftsMidPagination() = runTest {
+        // Item #100 exists in Room and shifts across page boundary when another phone deletes item #0 mid-sync
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-shifted-100",
+                seq = 101L,
+                deviceId = deviceA53,
+                scheduledAt = "2026-12-05T10:00:00+07:00",
+                status = "scheduled",
+            ),
+        )
+
+        val engine = MockEngine { request ->
+            val offset = request.url.parameters["offset"]!!.toInt()
+            if (offset == 0) {
+                val itemsJson = (0 until 100).joinToString(",") { idx ->
+                    """
+                        {
+                          "id": "q-shift-$idx",
+                          "sequence_number": ${idx + 1},
+                          "owner_id": "owner-1",
+                          "target_device_id": "$deviceA53",
+                          "tiktok_url": "https://vt.tiktok.com/s$idx",
+                          "video_title": "Shift $idx",
+                          "video_duration_sec": 20,
+                          "video_size_bytes": 512,
+                          "caption_text": "",
+                          "hashtags": [],
+                          "is_immediate": false,
+                          "scheduled_at": "2026-12-05T04:00:00Z",
+                          "status": "scheduled",
+                          "retry_count": 0,
+                          "version": 1,
+                          "products": [],
+                          "created_at": "2026-12-05T03:00:00Z",
+                          "updated_at": "2026-12-05T03:00:00Z"
+                        }
+                    """.trimIndent()
+                }
+                respond(
+                    content = """
+                        {
+                          "items": [$itemsJson],
+                          "total": 150,
+                          "counts_by_tab": {"scheduled": 150, "processing": 0, "completed": 0, "failed": 0},
+                          "server_time": "2026-12-05T03:05:00Z"
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+            } else {
+                // Concurrent deletion shrank total from 150 -> 149, shifting q-shifted-100 out of offset=100..149
+                val itemsJson = (101 until 150).joinToString(",") { idx ->
+                    """
+                        {
+                          "id": "q-shift-$idx",
+                          "sequence_number": ${idx + 1},
+                          "owner_id": "owner-1",
+                          "target_device_id": "$deviceA53",
+                          "tiktok_url": "https://vt.tiktok.com/s$idx",
+                          "video_title": "Shift $idx",
+                          "video_duration_sec": 20,
+                          "video_size_bytes": 512,
+                          "caption_text": "",
+                          "hashtags": [],
+                          "is_immediate": false,
+                          "scheduled_at": "2026-12-05T04:00:00Z",
+                          "status": "scheduled",
+                          "retry_count": 0,
+                          "version": 1,
+                          "products": [],
+                          "created_at": "2026-12-05T03:00:00Z",
+                          "updated_at": "2026-12-05T03:00:00Z"
+                        }
+                    """.trimIndent()
+                }
+                respond(
+                    content = """
+                        {
+                          "items": [$itemsJson],
+                          "total": 149,
+                          "counts_by_tab": {"scheduled": 149, "processing": 0, "completed": 0, "failed": 0},
+                          "server_time": "2026-12-05T03:05:01Z"
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+            }
+        }
+
+        val repo = createRepository(engine)
+        repo.refreshQueueFromServer()
+
+        assertNotNull(
+            "Shifted item must NOT be falsely pruned when server total changed mid-pagination",
+            db.queueDao().getQueueWithProducts("q-shifted-100"),
+        )
+    }
+
     private fun createRepository(engine: MockEngine): ShoFastRepository {
         val httpClient = HttpClient(engine) {
             install(ContentNegotiation) { json(json) }

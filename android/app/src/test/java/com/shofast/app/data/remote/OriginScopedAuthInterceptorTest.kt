@@ -1,5 +1,8 @@
 package com.shofast.app.data.remote
 
+import com.shofast.app.ShoFastApplication
+import com.shofast.app.testutil.LoopbackHttpResponse
+import com.shofast.app.testutil.LoopbackTestHttpServer
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -8,6 +11,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.util.concurrent.ConcurrentHashMap
 
 class OriginScopedAuthInterceptorTest {
 
@@ -196,5 +200,113 @@ class OriginScopedAuthInterceptorTest {
             Request.Builder().url("https://vps.shofast.id/api/v1/thumbnails/sf_1").build(),
         ).execute().close()
         assertEquals("Bearer $currentToken", lastCaptured!!.header("Authorization"))
+
+        // Reverse-proxy subpath: matches /shofast/api/v1/ but NOT /other/api/v1/
+        currentBaseUrl = "https://vps.shofast.id/shofast"
+        client.newCall(
+            Request.Builder().url("https://vps.shofast.id/shofast/api/v1/thumbnails/sf_1").build(),
+        ).execute().close()
+        assertEquals("Bearer $currentToken", lastCaptured!!.header("Authorization"))
+
+        client.newCall(
+            Request.Builder().url("https://vps.shofast.id/other/api/v1/thumbnails/sf_1").build(),
+        ).execute().close()
+        assertNull(lastCaptured!!.header("Authorization"))
+    }
+
+    @Test
+    fun coilOkHttpClientStripsBearerOnSameHostAndCrossHostRedirectsAndBlocksExternalToInternalAuthInjection() {
+        val token = "shofast_redirect_guard_token_0123456789abcdef"
+        val receivedAuthByPath = ConcurrentHashMap<String, String>()
+
+        lateinit var backendServer: LoopbackTestHttpServer
+        lateinit var externalServer: LoopbackTestHttpServer
+
+        externalServer = LoopbackTestHttpServer { req ->
+            when (req.path) {
+                "/steal.jpg" -> {
+                    receivedAuthByPath["external_steal"] = req.headers["authorization"] ?: "NONE"
+                    LoopbackHttpResponse(200)
+                }
+
+                "/bounce" -> LoopbackHttpResponse(
+                    statusCode = 302,
+                    reason = "Found",
+                    headers = mapOf("Location" to "${backendServer.baseUrl}/api/v1/thumbnails/sf_from_external"),
+                )
+
+                else -> LoopbackHttpResponse(404, "Not Found")
+            }
+        }
+        backendServer = LoopbackTestHttpServer { req ->
+            when (req.path) {
+                "/api/v1/thumbnails/sf_ok" -> {
+                    receivedAuthByPath["backend_ok"] = req.headers["authorization"] ?: "NONE"
+                    LoopbackHttpResponse(200)
+                }
+
+                "/api/v1/thumbnails/sf_same_host_redir" -> {
+                    receivedAuthByPath["backend_redir_hop1"] = req.headers["authorization"] ?: "NONE"
+                    LoopbackHttpResponse(
+                        statusCode = 302,
+                        reason = "Found",
+                        headers = mapOf("Location" to "${backendServer.baseUrl}/public/other.jpg"),
+                    )
+                }
+
+                "/public/other.jpg" -> {
+                    receivedAuthByPath["backend_public_hop2"] = req.headers["authorization"] ?: "NONE"
+                    LoopbackHttpResponse(200)
+                }
+
+                "/api/v1/thumbnails/sf_cross_host_redir" -> LoopbackHttpResponse(
+                    statusCode = 302,
+                    reason = "Found",
+                    headers = mapOf("Location" to "${externalServer.baseUrl}/steal.jpg"),
+                )
+
+                "/api/v1/thumbnails/sf_from_external" -> {
+                    receivedAuthByPath["backend_from_external"] = req.headers["authorization"] ?: "NONE"
+                    LoopbackHttpResponse(200)
+                }
+
+                else -> LoopbackHttpResponse(404, "Not Found")
+            }
+        }
+
+        try {
+            val client = ShoFastApplication.buildCoilOkHttpClient(
+                serverBaseUrlProvider = { backendServer.baseUrl },
+                deviceTokenProvider = { token },
+            )
+
+            // 1) Normal backend thumbnail request carries Bearer auth
+            client.newCall(
+                Request.Builder().url("${backendServer.baseUrl}/api/v1/thumbnails/sf_ok").build(),
+            ).execute().close()
+            assertEquals("Bearer $token", receivedAuthByPath["backend_ok"])
+
+            // 2) Same-host redirect out of /api/v1/ MUST strip Authorization on hop 2
+            client.newCall(
+                Request.Builder().url("${backendServer.baseUrl}/api/v1/thumbnails/sf_same_host_redir").build(),
+            ).execute().close()
+            assertEquals("Bearer $token", receivedAuthByPath["backend_redir_hop1"])
+            assertEquals("NONE", receivedAuthByPath["backend_public_hop2"])
+
+            // 3) Cross-port/host redirect MUST NOT leak Authorization to external host
+            client.newCall(
+                Request.Builder().url("${backendServer.baseUrl}/api/v1/thumbnails/sf_cross_host_redir").build(),
+            ).execute().close()
+            assertEquals("NONE", receivedAuthByPath["external_steal"])
+
+            // 4) External URL bouncing to internal /api/v1/ MUST NOT get Authorization injected
+            client.newCall(
+                Request.Builder().url("${externalServer.baseUrl}/bounce").build(),
+            ).execute().close()
+            assertEquals("NONE", receivedAuthByPath["backend_from_external"])
+        } finally {
+            backendServer.close()
+            externalServer.close()
+        }
     }
 }

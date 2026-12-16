@@ -115,6 +115,48 @@ class ShoFastFormattersTest {
                 "http://192.168.1.10:8000",
             ),
         )
+        // Security: path traversal, multi-segment, and userinfo-spoofed URLs must NEVER rewrite onto serverBaseUrl
+        assertEquals(
+            "https://evil.com/api/v1/thumbnails/../devices/me",
+            ShoFastFormatters.resolveMediaUrl(
+                "https://evil.com/api/v1/thumbnails/../devices/me",
+                "http://192.168.1.10:8000",
+            ),
+        )
+        assertEquals(
+            "https://evil.com/api/v1/thumbnails/a/b",
+            ShoFastFormatters.resolveMediaUrl(
+                "https://evil.com/api/v1/thumbnails/a/b",
+                "http://192.168.1.10:8000",
+            ),
+        )
+        assertEquals(
+            "http://attacker@localhost:8000/api/v1/thumbnails/sf_0123456789abcdef",
+            ShoFastFormatters.resolveMediaUrl(
+                "http://attacker@localhost:8000/api/v1/thumbnails/sf_0123456789abcdef",
+                "http://192.168.1.10:8000",
+            ),
+        )
+        // Reverse-proxy subpath preserved & accepted by ClientUrlValidator
+        val subpathRewritten = ShoFastFormatters.resolveMediaUrl(
+            "http://localhost:8000/api/v1/videos/download/sf_0123456789abcdef?exp=1893456000&sig=$validSig",
+            "https://vps.shofast.id/shofast/",
+        )
+        assertEquals(
+            "https://vps.shofast.id/shofast/api/v1/videos/download/sf_0123456789abcdef?exp=1893456000&sig=$validSig",
+            subpathRewritten,
+        )
+        org.junit.Assert.assertTrue(
+            ClientUrlValidator.isAuthorizedSignedVideoUrl(subpathRewritten, "https://vps.shofast.id/shofast"),
+        )
+        // IPv6 host preserved cleanly
+        assertEquals(
+            "http://[::1]:8000/api/v1/thumbnails/sf_0123456789abcdef?exp=1&sig=ab",
+            ShoFastFormatters.resolveMediaUrl(
+                "http://localhost:8000/api/v1/thumbnails/sf_0123456789abcdef?exp=1&sig=ab",
+                "http://[::1]:8000",
+            ),
+        )
         // Relative backend media paths resolve against serverBaseUrl
         assertEquals(
             "http://192.168.1.10:8000/api/v1/thumbnails/sf_123?exp=1&sig=ab",

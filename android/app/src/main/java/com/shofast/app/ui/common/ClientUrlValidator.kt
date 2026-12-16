@@ -69,14 +69,7 @@ object ClientUrlValidator {
         if (scheme != "http" && scheme != "https") return false
         if (!uri.rawUserInfo.isNullOrEmpty()) return false
         val path = uri.rawPath ?: return false
-        if (!SIGNED_VIDEO_PATH_REGEX.matches(path)) return false
-
-        val queryParams = parseQueryParams(uri.rawQuery)
-        val exp = queryParams["exp"]?.toLongOrNull() ?: return false
-        val sig = queryParams["sig"] ?: return false
-        if (exp <= 0L || !HEX64_REGEX.matches(sig)) return false
-
-        if (!configuredServerBaseUrl.isNullOrBlank()) {
+        val effectivePath = if (!configuredServerBaseUrl.isNullOrBlank()) {
             val baseUri = try {
                 URI(configuredServerBaseUrl.trim())
             } catch (_: Exception) {
@@ -86,7 +79,24 @@ object ClientUrlValidator {
             val sameHost = baseUri.host.equals(uri.host, ignoreCase = true)
             val samePort = effectivePort(baseUri) == effectivePort(uri)
             if (!sameScheme || !sameHost || !samePort) return false
+
+            val basePrefix = baseUri.rawPath.orEmpty().trimEnd('/')
+            if (basePrefix.isNotEmpty()) {
+                if (!path.startsWith("$basePrefix/")) return false
+                path.removePrefix(basePrefix)
+            } else {
+                path
+            }
+        } else {
+            path
         }
+        if (!SIGNED_VIDEO_PATH_REGEX.matches(effectivePath)) return false
+
+        val queryParams = parseQueryParams(uri.rawQuery)
+        val exp = queryParams["exp"]?.toLongOrNull() ?: return false
+        val sig = queryParams["sig"] ?: return false
+        if (exp <= 0L || !HEX64_REGEX.matches(sig)) return false
+
         return true
     }
 

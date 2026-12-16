@@ -79,5 +79,18 @@ class ClientUrlValidatorTest {
                 "http://192.168.1.10:8000",
             ),
         )
+        // Configured reverse-proxy subpath is accepted while foreign prefix remains rejected
+        assertTrue(
+            ClientUrlValidator.isAuthorizedSignedVideoUrl(
+                "https://vps.shofast.id/shofast/api/v1/videos/download/sf_1234567890abcdef?exp=1893456000&sig=$sig64",
+                "https://vps.shofast.id/shofast",
+            ),
+        )
+        assertFalse(
+            ClientUrlValidator.isAuthorizedSignedVideoUrl(
+                "https://vps.shofast.id/evil/api/v1/videos/download/sf_1234567890abcdef?exp=1893456000&sig=$sig64",
+                "https://vps.shofast.id/shofast",
+            ),
+        )
     }
 }

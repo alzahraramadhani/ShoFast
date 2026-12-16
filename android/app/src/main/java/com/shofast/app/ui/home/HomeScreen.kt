@@ -491,7 +491,7 @@ private fun NextScheduleCard(
         localThumbFile != null && localThumbFile.exists() -> localThumbFile
         else -> resolvedRemoteThumb
     }
-    val thumbCacheKey = remember(item.thumbnailTaskId, resolvedRemoteThumb) {
+    val thumbCacheKey = remember(item.thumbnailTaskId, item.backendTaskId, resolvedRemoteThumb) {
         ShoFastFormatters.thumbnailCacheKey(item.thumbnailTaskId ?: item.backendTaskId, resolvedRemoteThumb)
     }
 
