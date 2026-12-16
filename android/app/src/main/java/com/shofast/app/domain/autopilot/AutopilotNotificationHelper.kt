@@ -96,6 +96,22 @@ class AutopilotNotificationHelper @Inject constructor(
             .build()
     }
 
+    fun buildPreDownloadNotification(
+        statusText: String = "Menyiapkan video ShoFast di latar belakang...",
+    ): Notification {
+        ensureChannelsCreated()
+        return NotificationCompat.Builder(context, CHANNEL_AUTOPILOT_FGS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("ShoFast Sinkronisasi & Unduhan")
+            .setContentText(statusText)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(buildOpenAppPendingIntent())
+            .build()
+    }
+
     fun showPhase6ReadyNotification(sequenceNumber: Long): Boolean {
         ensureChannelsCreated()
         val message = "Video #$sequenceNumber siap — Overlay & Accessibility terhubung di Fase 7"
@@ -191,6 +207,7 @@ class AutopilotNotificationHelper @Inject constructor(
 
         const val NOTIFICATION_ID_FGS = 4101
         const val NOTIFICATION_ID_KEYGUARD_PROMPT = 4102
+        const val NOTIFICATION_ID_PRE_DOWNLOAD_FGS = 4103
         private const val NOTIFICATION_ID_PHASE6_INFO_BASE = 4200
         private const val NOTIFICATION_ID_ERROR_BASE = 4500
         private const val REQUEST_CODE_OPEN_APP = 4100

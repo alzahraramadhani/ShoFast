@@ -56,6 +56,12 @@
                 android:value="Scheduled Shopee Video upload automation" />
         </service>
 
+        <!-- WorkManager expedited pre-download foreground service type for API 29-34 -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
         <!-- ExactAlarm execution receiver (internal only) -->
         <receiver
             android:name=".service.ExactAlarmReceiver"

@@ -468,9 +468,12 @@ class ExactAlarmSchedulerAndServiceTest {
         val pm = context.packageManager
         val pkgInfo = pm.getPackageInfo(
             context.packageName,
-            PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES,
+            PackageManager.PackageInfoFlags.of(
+                (PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES).toLong(),
+            ),
         )
         val permissions = pkgInfo.requestedPermissions?.toSet().orEmpty()
+        assertTrue(permissions.contains("android.permission.FOREGROUND_SERVICE_DATA_SYNC"))
         assertTrue(permissions.contains("android.permission.FOREGROUND_SERVICE_SPECIAL_USE"))
         assertTrue(permissions.contains("android.permission.SCHEDULE_EXACT_ALARM"))
         assertTrue(permissions.contains("android.permission.RECEIVE_BOOT_COMPLETED"))
@@ -485,6 +488,16 @@ class ExactAlarmSchedulerAndServiceTest {
         }
         assertNotNull("AutopilotForegroundService must be declared in AndroidManifest", fgsInfo)
         assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, fgsInfo!!.foregroundServiceType)
+
+        val workFgsInfo = pkgInfo.services?.firstOrNull {
+            it.name == "androidx.work.impl.foreground.SystemForegroundService"
+        }
+        assertNotNull("WorkManager SystemForegroundService must be declared in merged AndroidManifest", workFgsInfo)
+        assertTrue(
+            "WorkManager SystemForegroundService must merge foregroundServiceType=dataSync",
+            (workFgsInfo!!.foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) != 0,
+        )
+
         assertTrue(BootCompletedReceiver.SUPPORTED_ACTIONS.contains(AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED))
     }
 
@@ -659,7 +672,7 @@ class ExactAlarmSchedulerAndServiceTest {
         val armedExact = adapter.scheduleExact("q-real-alarm-1", triggerAtMs)
         assertTrue(armedExact)
         assertEquals(1, shadowAlarmManager.scheduledAlarms.size)
-        assertEquals(triggerAtMs, shadowAlarmManager.scheduledAlarms.first().triggerAtTime)
+        assertEquals(triggerAtMs, shadowAlarmManager.scheduledAlarms.first().triggerAtMs)
 
         adapter.cancel("q-real-alarm-1")
         assertTrue(

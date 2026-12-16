@@ -1,6 +1,7 @@
 package com.shofast.app.data.worker
 
 import android.content.Context
+import android.content.pm.ServiceInfo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
@@ -28,6 +29,7 @@ import com.shofast.app.data.security.EncryptedKeyValueBackend
 import com.shofast.app.data.security.SecurePrefsManager
 import com.shofast.app.data.security.ServerUrlValidator
 import com.shofast.app.domain.autopilot.AutopilotLaunchResult
+import com.shofast.app.domain.autopilot.AutopilotNotificationHelper
 import com.shofast.app.domain.autopilot.Phase6AutopilotActionBridge
 import com.shofast.app.domain.permissions.DevicePermissionChecker
 import com.shofast.app.domain.permissions.ShoFastPermissionType
@@ -49,11 +51,14 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -69,8 +74,14 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -1313,7 +1324,12 @@ class VideoPreDownloadWorkerTest {
                 appContext: Context,
                 workerClassName: String,
                 workerParameters: WorkerParameters,
-            ): ListenableWorker = VideoPreDownloadWorker(appContext, workerParameters, coordinator)
+            ): ListenableWorker = VideoPreDownloadWorker(
+                appContext = appContext,
+                workerParams = workerParameters,
+                coordinator = coordinator,
+                notificationHelper = AutopilotNotificationHelper(appContext),
+            )
         }
 
         // Attempt 0 (< 5) -> Result.retry()
@@ -1334,5 +1350,263 @@ class VideoPreDownloadWorkerTest {
         assertEquals("scheduled", db.queueDao().getQueueWithProducts("q-worker-retry")!!.item.status)
 
         wmScheduler.cancelAllWork()
+    }
+
+    private fun buildTestPreDownloadWorker(): VideoPreDownloadWorker {
+        val offlineApi = buildApiClient { respond("{}", HttpStatusCode.ServiceUnavailable) }
+        val noopDownloader = object : MediaDownloadClient {
+            override suspend fun downloadFileResumable(url: String, targetPartFile: File, allowRangeResume: Boolean) =
+                MediaDownloadOutcome.TransientFailure(503, "Offline")
+        }
+        val coordinator = VideoPreDownloadCoordinator(
+            repository = buildRepository(offlineApi),
+            apiClient = offlineApi,
+            queueDao = db.queueDao(),
+            securePrefs = prefs,
+            mediaStoreHelper = mediaStoreHelper,
+            downloadClient = noopDownloader,
+            alarmReconciler = RecordingAlarmReconciler(),
+        )
+        val factory = object : WorkerFactory() {
+            override fun createWorker(
+                appContext: Context,
+                workerClassName: String,
+                workerParameters: WorkerParameters,
+            ): ListenableWorker = VideoPreDownloadWorker(
+                appContext = appContext,
+                workerParams = workerParameters,
+                coordinator = coordinator,
+                notificationHelper = AutopilotNotificationHelper(appContext),
+            )
+        }
+        return TestListenableWorkerBuilder<VideoPreDownloadWorker>(context)
+            .setWorkerFactory(factory)
+            .build()
+    }
+
+    @Test
+    fun videoPreDownloadWorkerProvidesDataSyncForegroundInfoOnApi34() = runBlocking {
+        val worker = buildTestPreDownloadWorker()
+        val info = worker.getForegroundInfo()
+
+        assertEquals(AutopilotNotificationHelper.NOTIFICATION_ID_PRE_DOWNLOAD_FGS, info.notificationId)
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, info.foregroundServiceType)
+        assertNotNull(info.notification)
+        assertEquals(AutopilotNotificationHelper.CHANNEL_AUTOPILOT_FGS, info.notification.channelId)
+    }
+
+    @Test
+    @Config(sdk = [30])
+    fun videoPreDownloadWorkerProvidesDataSyncForegroundInfoOnApi30ForExpeditedWork() = runBlocking {
+        val worker = buildTestPreDownloadWorker()
+        val info = worker.getForegroundInfo()
+
+        assertEquals(AutopilotNotificationHelper.NOTIFICATION_ID_PRE_DOWNLOAD_FGS, info.notificationId)
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, info.foregroundServiceType)
+        assertNotNull(info.notification)
+        assertEquals(AutopilotNotificationHelper.CHANNEL_AUTOPILOT_FGS, info.notification.channelId)
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun videoPreDownloadWorkerProvidesForegroundInfoOnApi28WithoutServiceTypeCrash() = runBlocking {
+        val worker = buildTestPreDownloadWorker()
+        val info = worker.getForegroundInfo()
+
+        assertEquals(AutopilotNotificationHelper.NOTIFICATION_ID_PRE_DOWNLOAD_FGS, info.notificationId)
+        assertEquals(0, info.foregroundServiceType)
+        assertNotNull(info.notification)
+        assertEquals(AutopilotNotificationHelper.CHANNEL_AUTOPILOT_FGS, info.notification.channelId)
+    }
+
+    @Test
+    fun okHttpMediaDownloadClientHas180sReadTimeoutAndCancelsInFlightCallsCooperatively() = runBlocking {
+        val configuredClient = OkHttpMediaDownloadClient.buildStreamingOkHttpClient(
+            serverBaseUrlProvider = { "http://127.0.0.1:8000" },
+            deviceTokenProvider = { deviceToken },
+        )
+        assertEquals(180_000, configuredClient.readTimeoutMillis)
+
+        // 1. Cancel while blocked waiting for slow backend headers (e.g., yt-dlp + FFmpeg lazy re-fetch)
+        val headerRequestArrived = CountDownLatch(1)
+        val releaseHeaderServer = CountDownLatch(1)
+        try {
+            LoopbackTestHttpServer {
+                headerRequestArrived.countDown()
+                releaseHeaderServer.await(15, TimeUnit.SECONDS)
+                LoopbackHttpResponse(
+                    statusCode = 200,
+                    headers = mapOf("Content-Type" to "video/mp4"),
+                    body = "TOO_LATE".toByteArray(),
+                )
+            }.use { stalledServer ->
+                prefs.savePairingConfig(
+                    serverBaseUrl = stalledServer.baseUrl,
+                    deviceToken = deviceToken,
+                    deviceId = deviceA53,
+                    deviceName = "Samsung A53",
+                    shopeeAccountLabel = "Akun 1",
+                )
+                val downloadClient = OkHttpMediaDownloadClient(prefs)
+                val partFile = mediaStoreHelper.resolveStagingPartFile("q-cancel-headers")
+                val sawCancellation = AtomicBoolean(false)
+
+                val job = async(Dispatchers.Default) {
+                    try {
+                        downloadClient.downloadFileResumable(
+                            url = "${stalledServer.baseUrl}/api/v1/videos/download/task_cancel_hdr01",
+                            targetPartFile = partFile,
+                            allowRangeResume = false,
+                        )
+                    } catch (ex: CancellationException) {
+                        sawCancellation.set(true)
+                        throw ex
+                    }
+                }
+
+                assertTrue(
+                    "HTTP request should reach stalled loopback server",
+                    headerRequestArrived.await(5, TimeUnit.SECONDS),
+                )
+                job.cancel()
+                withTimeout(3_000L) {
+                    runCatching { job.await() }
+                }
+                assertTrue("Coroutine cancellation must propagate CancellationException, not TransientFailure", sawCancellation.get())
+                assertTrue("Server must still be blocked when client cancelled cooperatively", releaseHeaderServer.count == 1L)
+            }
+        } finally {
+            releaseHeaderServer.countDown()
+        }
+
+        // 2. Cancel mid-stream while body bytes are trickling in
+        val bodyChunkSent = CountDownLatch(1)
+        val releaseBodyServer = CountDownLatch(1)
+        ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { serverSocket ->
+            val port = serverSocket.localPort
+            val serverThread = Thread {
+                runCatching {
+                    serverSocket.accept().use { clientSocket ->
+                        val reader = clientSocket.getInputStream().bufferedReader(StandardCharsets.US_ASCII)
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val out = clientSocket.getOutputStream()
+                        val headers = "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 1000000\r\nConnection: close\r\n\r\n"
+                        out.write(headers.toByteArray(StandardCharsets.US_ASCII))
+                        out.write(ByteArray(16 * 1024) { 0x2A })
+                        out.flush()
+                        bodyChunkSent.countDown()
+                        releaseBodyServer.await(15, TimeUnit.SECONDS)
+                    }
+                }
+            }.apply { isDaemon = true }
+            serverThread.start()
+
+            try {
+                val baseUrl = "http://127.0.0.1:$port"
+                prefs.savePairingConfig(
+                    serverBaseUrl = baseUrl,
+                    deviceToken = deviceToken,
+                    deviceId = deviceA53,
+                    deviceName = "Samsung A53",
+                    shopeeAccountLabel = "Akun 1",
+                )
+                val downloadClient = OkHttpMediaDownloadClient(prefs)
+                val partFile = mediaStoreHelper.resolveStagingPartFile("q-cancel-stream")
+                val sawStreamCancellation = AtomicBoolean(false)
+
+                val job = async(Dispatchers.Default) {
+                    try {
+                        downloadClient.downloadFileResumable(
+                            url = "$baseUrl/api/v1/videos/download/task_cancel_body1",
+                            targetPartFile = partFile,
+                            allowRangeResume = false,
+                        )
+                    } catch (ex: CancellationException) {
+                        sawStreamCancellation.set(true)
+                        throw ex
+                    }
+                }
+
+                assertTrue(
+                    "First response chunk should be flushed to client",
+                    bodyChunkSent.await(5, TimeUnit.SECONDS),
+                )
+                // Give IO stream a brief moment to read the first chunk and enter blocking read for next chunk
+                delay(100L)
+                job.cancel()
+                withTimeout(3_000L) {
+                    runCatching { job.await() }
+                }
+                assertTrue("Mid-stream cancellation must propagate CancellationException", sawStreamCancellation.get())
+                assertTrue("Body server must still be waiting when client aborted stream", releaseBodyServer.count == 1L)
+            } finally {
+                releaseBodyServer.countDown()
+                serverThread.join(1_000L)
+            }
+        }
+    }
+
+    @Test
+    fun coordinatorCancellationMidDownloadRevertsLocalDownloadingToScheduled() = runBlocking {
+        val requestArrived = CountDownLatch(1)
+        val releaseServer = CountDownLatch(1)
+        try {
+            LoopbackTestHttpServer {
+                requestArrived.countDown()
+                releaseServer.await(15, TimeUnit.SECONDS)
+                LoopbackHttpResponse(statusCode = 200, body = "LATE".toByteArray())
+            }.use { stalledServer ->
+                prefs.savePairingConfig(
+                    serverBaseUrl = stalledServer.baseUrl,
+                    deviceToken = deviceToken,
+                    deviceId = deviceA53,
+                    deviceName = "Samsung A53",
+                    shopeeAccountLabel = "Akun 1",
+                )
+                db.queueDao().upsertQueueItem(
+                    sampleQueueEntity("q-cancel-coord", 77L, deviceA53, "task_canc_00000001", "e".repeat(64)),
+                )
+                val offlineApi = buildApiClient { respond("{}", HttpStatusCode.ServiceUnavailable) }
+                val coordinator = VideoPreDownloadCoordinator(
+                    repository = buildRepository(offlineApi),
+                    apiClient = offlineApi,
+                    queueDao = db.queueDao(),
+                    securePrefs = prefs,
+                    mediaStoreHelper = mediaStoreHelper,
+                    downloadClient = OkHttpMediaDownloadClient(prefs),
+                    alarmReconciler = RecordingAlarmReconciler(),
+                )
+
+                val sawCancellation = AtomicBoolean(false)
+                val job = async(Dispatchers.Default) {
+                    try {
+                        coordinator.runSyncAndPreDownload(targetQueueId = "q-cancel-coord", triggerReason = "cancel_test")
+                    } catch (ex: CancellationException) {
+                        sawCancellation.set(true)
+                        throw ex
+                    }
+                }
+
+                assertTrue(requestArrived.await(5, TimeUnit.SECONDS))
+                assertEquals("downloading", db.queueDao().getQueueWithProducts("q-cancel-coord")!!.item.status)
+
+                job.cancel()
+                withTimeout(3_000L) {
+                    runCatching { job.await() }
+                }
+
+                assertTrue("Coordinator must propagate CancellationException", sawCancellation.get())
+                assertEquals(
+                    "Cancelled in-flight download must revert local status from downloading back to scheduled",
+                    "scheduled",
+                    db.queueDao().getQueueWithProducts("q-cancel-coord")!!.item.status,
+                )
+            }
+        } finally {
+            releaseServer.countDown()
+        }
     }
 }

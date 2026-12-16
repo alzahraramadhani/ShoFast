@@ -1,9 +1,13 @@
 package com.shofast.app.data.worker
 
 import android.content.Context
+import android.content.pm.ServiceInfo
+import android.os.Build
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
+import com.shofast.app.domain.autopilot.AutopilotNotificationHelper
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
@@ -21,7 +25,24 @@ class VideoPreDownloadWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted workerParams: WorkerParameters,
     private val coordinator: VideoPreDownloadCoordinator,
+    private val notificationHelper: AutopilotNotificationHelper,
 ) : CoroutineWorker(appContext, workerParams) {
+
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        val notification = notificationHelper.buildPreDownloadNotification()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(
+                AutopilotNotificationHelper.NOTIFICATION_ID_PRE_DOWNLOAD_FGS,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        } else {
+            ForegroundInfo(
+                AutopilotNotificationHelper.NOTIFICATION_ID_PRE_DOWNLOAD_FGS,
+                notification,
+            )
+        }
+    }
 
     override suspend fun doWork(): Result {
         val targetQueueId = inputData.getString(KEY_TARGET_QUEUE_ID)?.takeIf { it.isNotBlank() }

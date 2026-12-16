@@ -3,7 +3,14 @@ package com.shofast.app.data.worker
 import com.shofast.app.data.remote.OriginScopedAuthInterceptor
 import com.shofast.app.data.security.LogRedactor
 import com.shofast.app.data.security.SecurePrefsManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -12,6 +19,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -105,11 +113,12 @@ class OkHttpMediaDownloadClient internal constructor(
         firstAttempt
     }
 
-    private fun executeDownloadRequest(
+    private suspend fun executeDownloadRequest(
         url: String,
         targetPartFile: File,
         rangeStart: Long,
-    ): MediaDownloadOutcome {
+    ): MediaDownloadOutcome = coroutineScope {
+        currentCoroutineContext().ensureActive()
         val requestBuilder = Request.Builder()
             .url(url)
             .get()
@@ -117,15 +126,31 @@ class OkHttpMediaDownloadClient internal constructor(
             requestBuilder.header("Range", "bytes=$rangeStart-")
         }
 
-        return try {
-            okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+        val call = okHttpClient.newCall(requestBuilder.build())
+        val finishedNormally = AtomicBoolean(false)
+        // invokeOnCancellation fires synchronously on the cancelling thread as soon as the
+        // enclosing coroutine enters Cancelling, immediately aborting a blocked OkHttp socket read.
+        val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            suspendCancellableCoroutine<Nothing> { cont ->
+                cont.invokeOnCancellation {
+                    if (!finishedNormally.get()) {
+                        call.cancel()
+                    }
+                }
+            }
+        }
+
+        return@coroutineScope try {
+            call.execute().use { response ->
+                currentCoroutineContext().ensureActive()
                 val code = response.code
                 val contentType = response.header("Content-Type")
                 when (code) {
                     200 -> {
                         val body = response.body
-                            ?: return MediaDownloadOutcome.TransientFailure(code, "Body respons kosong.")
+                            ?: return@use MediaDownloadOutcome.TransientFailure(code, "Body respons kosong.")
                         writeStreamToFile(body.byteStream(), targetPartFile, append = false)
+                        currentCoroutineContext().ensureActive()
                         val finalSize = targetPartFile.length()
                         if (finalSize <= 0L) {
                             MediaDownloadOutcome.TransientFailure(code, "File unduhan kosong (0 byte).")
@@ -144,14 +169,15 @@ class OkHttpMediaDownloadClient internal constructor(
                         if (rangeStart <= 0L || !contentRange.startsWith(expectedPrefix, ignoreCase = true)) {
                             // Server returned an unexpected range offset; discard .part and retry clean
                             runCatching { targetPartFile.delete() }
-                            return MediaDownloadOutcome.TransientFailure(
+                            return@use MediaDownloadOutcome.TransientFailure(
                                 statusCode = code,
                                 message = "Header Content-Range tidak sesuai offset lokal.",
                             )
                         }
                         val body = response.body
-                            ?: return MediaDownloadOutcome.TransientFailure(code, "Body respons 206 kosong.")
+                            ?: return@use MediaDownloadOutcome.TransientFailure(code, "Body respons 206 kosong.")
                         writeStreamToFile(body.byteStream(), targetPartFile, append = true)
+                        currentCoroutineContext().ensureActive()
                         val finalSize = targetPartFile.length()
                         if (finalSize <= 0L) {
                             MediaDownloadOutcome.TransientFailure(code, "File unduhan kosong setelah resume.")
@@ -180,20 +206,28 @@ class OkHttpMediaDownloadClient internal constructor(
                     )
                 }
             }
+        } catch (ex: CancellationException) {
+            call.cancel()
+            throw ex
         } catch (ex: IOException) {
+            currentCoroutineContext().ensureActive()
             MediaDownloadOutcome.TransientFailure(
                 statusCode = null,
                 message = LogRedactor.redact(ex.message ?: "Koneksi terputus saat mengunduh media."),
             )
         } catch (ex: Exception) {
+            currentCoroutineContext().ensureActive()
             MediaDownloadOutcome.TransientFailure(
                 statusCode = null,
                 message = LogRedactor.redact(ex.message ?: "Error tidak terduga saat mengunduh media."),
             )
+        } finally {
+            finishedNormally.set(true)
+            cancelWatcher.cancel()
         }
     }
 
-    private fun writeStreamToFile(
+    private suspend fun writeStreamToFile(
         inputStream: java.io.InputStream,
         targetFile: File,
         append: Boolean,
@@ -202,8 +236,10 @@ class OkHttpMediaDownloadClient internal constructor(
             FileOutputStream(targetFile, append).use { output ->
                 val buffer = ByteArray(STREAM_BUFFER_BYTES)
                 while (true) {
+                    currentCoroutineContext().ensureActive()
                     val read = input.read(buffer)
                     if (read <= 0) break
+                    currentCoroutineContext().ensureActive()
                     output.write(buffer, 0, read)
                 }
                 output.flush()
@@ -214,13 +250,14 @@ class OkHttpMediaDownloadClient internal constructor(
     companion object {
         private const val STREAM_BUFFER_BYTES = 64 * 1024
         private const val HTTP_RANGE_NOT_SATISFIABLE = 416
+        internal const val STREAM_READ_TIMEOUT_SECONDS = 180L
 
         internal fun buildStreamingOkHttpClient(
             serverBaseUrlProvider: () -> String?,
             deviceTokenProvider: () -> String?,
         ): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
+            .readTimeout(STREAM_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .addInterceptor(
