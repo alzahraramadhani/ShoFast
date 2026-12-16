@@ -18,6 +18,7 @@ import com.shofast.app.ui.components.FloatingBottomNavBar
 import com.shofast.app.ui.components.PermissionCheckerDialog
 import com.shofast.app.ui.components.ServerPairingDialog
 import com.shofast.app.ui.components.ShoFastTopBar
+import com.shofast.app.ui.home.AllLogsSheet
 import com.shofast.app.ui.navigation.ShoFastBottomTab
 import com.shofast.app.ui.navigation.ShoFastNavHost
 import com.shofast.app.ui.navigation.ShoFastRoutes
@@ -35,9 +36,11 @@ fun ShoFastAppShell(
 
     val activeQueueCount by viewModel.activeQueueCount.collectAsStateWithLifecycle()
     val unreadErrorCount by viewModel.unreadErrorCount.collectAsStateWithLifecycle()
+    val allLogs by viewModel.allLogs.collectAsStateWithLifecycle()
 
     var showServerPairingDialog by rememberSaveable { mutableStateOf(false) }
     var showPermissionCheckerDialog by rememberSaveable { mutableStateOf(false) }
+    var showGlobalLogsSheet by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -46,7 +49,7 @@ fun ShoFastAppShell(
             if (showGlobalChrome) {
                 ShoFastTopBar(
                     unreadNotificationCount = unreadErrorCount,
-                    onNotificationClick = { showPermissionCheckerDialog = true },
+                    onNotificationClick = { showGlobalLogsSheet = true },
                     onAvatarClick = { showServerPairingDialog = true },
                 )
             }
@@ -85,5 +88,13 @@ fun ShoFastAppShell(
 
     if (showPermissionCheckerDialog) {
         PermissionCheckerDialog(onDismiss = { showPermissionCheckerDialog = false })
+    }
+
+    if (showGlobalLogsSheet) {
+        AllLogsSheet(
+            logs = allLogs,
+            onDismiss = { showGlobalLogsSheet = false },
+            onAcknowledgeRead = viewModel::acknowledgeAllLogsRead,
+        )
     }
 }

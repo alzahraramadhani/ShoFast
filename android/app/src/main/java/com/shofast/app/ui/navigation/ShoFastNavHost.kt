@@ -19,9 +19,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.navArgument
+import com.shofast.app.ui.home.HomeScreen
 import com.shofast.app.ui.theme.ShoFastColors
 import com.shofast.app.ui.theme.ShoFastShapeTokens
 
@@ -41,21 +45,49 @@ fun ShoFastNavHost(
             .padding(contentPadding),
     ) {
         composable(ShoFastRoutes.HOME) {
-            PhaseFourShellPlaceholder(
-                title = "Dashboard ShoFast",
-                subtitle = "App Shell Phase 4 aktif. Layar penuh HomeScreen akan diimplementasikan di Phase 5.",
-                primaryActionLabel = "Cek 5 Izin & OneUI",
-                onPrimaryAction = onOpenPermissionChecker,
-                secondaryActionLabel = "Pairing Server",
-                onSecondaryAction = onOpenServerPairing,
+            HomeScreen(
+                onOpenPermissionChecker = onOpenPermissionChecker,
+                onOpenServerPairing = onOpenServerPairing,
+                onNavigateToStudio = {
+                    navController.navigate(ShoFastRoutes.STUDIO) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                },
+                onNavigateToBatch = {
+                    navController.navigate(ShoFastRoutes.BATCH) {
+                        launchSingleTop = true
+                    }
+                },
+                onEditQueueItem = { queueId ->
+                    navController.navigate(ShoFastRoutes.studioEditRoute(queueId)) {
+                        launchSingleTop = true
+                    }
+                },
             )
         }
         composable(ShoFastRoutes.STUDIO) {
             PhaseFourShellPlaceholder(
                 title = "Content Studio",
-                subtitle = "Route Studio siap. Implementasi StudioScreen dimulai di Phase 5.",
+                subtitle = "Route Studio siap. Implementasi StudioScreen dimulai di Micro-Step 5.2.",
                 primaryActionLabel = "Pengaturan Server",
                 onPrimaryAction = onOpenServerPairing,
+            )
+        }
+        composable(
+            route = ShoFastRoutes.STUDIO_EDIT,
+            arguments = listOf(
+                navArgument(ShoFastRoutes.STUDIO_EDIT_ARG) { type = NavType.StringType },
+            ),
+        ) {
+            PhaseFourShellPlaceholder(
+                title = "Edit Post di Studio",
+                subtitle = "Edit mode siap dan akan diaktifkan di Micro-Step 5.3.",
+                primaryActionLabel = "Kembali",
+                onPrimaryAction = { navController.popBackStack() },
             )
         }
         composable(ShoFastRoutes.QUEUE) {

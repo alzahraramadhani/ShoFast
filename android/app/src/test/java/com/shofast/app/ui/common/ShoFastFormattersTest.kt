@@ -1,0 +1,82 @@
+package com.shofast.app.ui.common
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import java.time.Instant
+
+class ShoFastFormattersTest {
+
+    @Test
+    fun formatNextScheduleCountdownWibHandlesMinutesHoursTomorrowAndDueNow() {
+        val now = Instant.parse("2026-12-05T12:15:00Z") // 19:15 WIB
+
+        // 45 minutes ahead -> 20:00 WIB (Dalam 45 Menit)
+        assertEquals(
+            "20:00 WIB (Dalam 45 Menit)",
+            ShoFastFormatters.formatNextScheduleCountdownWib("2026-12-05T13:00:00.000000Z", now),
+        )
+
+        // 2 hours 15 minutes ahead -> 21:30 WIB (Dalam 2 Jam 15 Menit)
+        assertEquals(
+            "21:30 WIB (Dalam 2 Jam 15 Menit)",
+            ShoFastFormatters.formatNextScheduleCountdownWib("2026-12-05T14:30:00.000000Z", now),
+        )
+
+        // Past/due now -> Segera
+        assertEquals(
+            "19:10 WIB (Segera)",
+            ShoFastFormatters.formatNextScheduleCountdownWib("2026-12-05T12:10:00.000000Z", now),
+        )
+
+        // Tomorrow -> Besok, 09:15 WIB
+        assertEquals(
+            "Besok, 09:15 WIB",
+            ShoFastFormatters.formatNextScheduleCountdownWib("2026-12-06T02:15:00.000000Z", now),
+        )
+    }
+
+    @Test
+    fun formatQueueScheduleWibHandlesTodayTomorrowYesterday() {
+        val now = Instant.parse("2026-12-05T05:00:00Z") // 12:00 WIB
+
+        assertEquals(
+            "Hari Ini, 20:00 WIB",
+            ShoFastFormatters.formatQueueScheduleWib("2026-12-05T13:00:00.000000Z", now),
+        )
+        assertEquals(
+            "Besok, 11:24 WIB",
+            ShoFastFormatters.formatQueueScheduleWib("2026-12-06T04:24:00.000000Z", now),
+        )
+        assertEquals(
+            "Kemarin, 16:00 WIB",
+            ShoFastFormatters.formatQueueScheduleWib("2026-12-04T09:00:00.000000Z", now),
+        )
+    }
+
+    @Test
+    fun formatVideoSequenceDurationSizeAndMediaUrl() {
+        assertEquals("Video #08", ShoFastFormatters.formatVideoSequenceLabel(8))
+        assertEquals("Video #124", ShoFastFormatters.formatVideoSequenceLabel(124))
+        assertEquals("0:45", ShoFastFormatters.formatDuration(45))
+        assertEquals("1:05", ShoFastFormatters.formatDuration(65))
+        assertEquals("0:00", ShoFastFormatters.formatDuration(-3))
+        assertEquals("12.5 MB", ShoFastFormatters.formatFileSizeMb((12.5 * 1024 * 1024).toLong()))
+
+        assertEquals(
+            "https://api.shofast.id/api/v1/thumbnails/sf_123?exp=1&sig=ab",
+            ShoFastFormatters.resolveMediaUrl(
+                "https://api.shofast.id/api/v1/thumbnails/sf_123?exp=1&sig=ab",
+                "http://192.168.1.10:8000",
+            ),
+        )
+        assertEquals(
+            "http://192.168.1.10:8000/api/v1/thumbnails/sf_123?exp=1&sig=ab",
+            ShoFastFormatters.resolveMediaUrl(
+                "/api/v1/thumbnails/sf_123?exp=1&sig=ab",
+                "http://192.168.1.10:8000/",
+            ),
+        )
+        assertNull(ShoFastFormatters.resolveMediaUrl("  ", "http://192.168.1.10:8000"))
+    }
+}

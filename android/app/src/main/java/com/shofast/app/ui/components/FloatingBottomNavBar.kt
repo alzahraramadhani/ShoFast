@@ -68,7 +68,8 @@ fun FloatingBottomNavBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ShoFastBottomTab.entries.forEach { tab ->
-                    val selected = currentRoute == tab.route
+                    val selected = currentRoute == tab.route ||
+                        (tab == ShoFastBottomTab.STUDIO && currentRoute?.startsWith("${tab.route}/") == true)
                     val badgeCount = if (tab == ShoFastBottomTab.QUEUE) activeQueueCount else 0
                     FloatingNavTabItem(
                         label = tab.label,

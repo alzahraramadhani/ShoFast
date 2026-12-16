@@ -7,8 +7,12 @@ package com.shofast.app.ui.navigation
 object ShoFastRoutes {
     const val HOME = "home"
     const val STUDIO = "studio"
+    const val STUDIO_EDIT_ARG = "queueId"
+    const val STUDIO_EDIT = "studio/edit/{$STUDIO_EDIT_ARG}"
     const val QUEUE = "queue"
     const val BATCH = "batch"
+
+    fun studioEditRoute(queueId: String): String = "studio/edit/$queueId"
 }
 
 enum class ShoFastBottomTab(

@@ -130,6 +130,27 @@ class ShoFastRepository @Inject constructor(
     }
 
     /**
+     * Marks all local logs as read immediately in Room (offline-first) and best-effort
+     * notifies FastAPI `/api/v1/logs/ack-read` when paired & online.
+     */
+    suspend fun acknowledgeAllLogsRead() {
+        val nowIso = CanonicalTimestamp.nowUtc()
+        logDao.markAllRead(nowIso)
+        if (!securePrefs.isPaired()) return
+        try {
+            apiClient.acknowledgeLogsRead()
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (_: Exception) {
+            // Keep local Room read state intact when PC/VPS is offline
+        }
+    }
+
+    fun getServerBaseUrl(): String? = securePrefs.getServerBaseUrl()
+
+    fun isPaired(): Boolean = securePrefs.isPaired()
+
+    /**
      * Handles the Overlay [Batal] action offline-first:
      * - Computes the next random WIB slot via LocalRandomRescheduler (>=45m cooldown).
      * - Preserves the staged MP4 (`localFilePath` untouched) and keeps `ready`/`scheduled` status.

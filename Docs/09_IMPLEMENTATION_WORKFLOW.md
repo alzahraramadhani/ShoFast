@@ -278,7 +278,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
 
 ### Phase 5 — Android UI Screens (5 Micro-Steps)
 
-- [ ] **Micro-Step `5.1` — `HomeScreen` (Banner Live, Next Schedule `Video #N`, Quick Actions & Logs)**
+- [x] **Micro-Step `5.1` — `HomeScreen` (Banner Live, Next Schedule `Video #N`, Quick Actions & Logs)**
   - **Tujuan & File Target**: Membuat `HomeViewModel.kt`, `HomeScreen.kt`, dan modal `AllLogsSheet.kt` (dengan ack `is_read` notifikasi lonceng).
   - **Pre-Flight Collision Risk**: Status `AccessibilityService` harus ter-update otomatis via `LifecycleEventEffect(ON_RESUME)` saat user kembali dari Android Settings; tombol `Jalankan Manual` tidak boleh crash bila MP4 belum selesai diunduh.
   - **Verification Gate**: Unit test `HomeViewModel` (state offline Room, countdown timer, unread error badge) + Compose Preview + `./gradlew testDebugUnitTest assembleDebug`.
