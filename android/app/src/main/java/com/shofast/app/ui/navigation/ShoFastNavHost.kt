@@ -25,6 +25,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import com.shofast.app.ui.batch.BatchScreen
 import com.shofast.app.ui.home.HomeScreen
 import com.shofast.app.ui.studio.StudioScreen
 import com.shofast.app.ui.theme.ShoFastColors
@@ -105,11 +106,17 @@ fun ShoFastNavHost(
             )
         }
         composable(ShoFastRoutes.BATCH) {
-            PhaseFourShellPlaceholder(
-                title = "Batch Ingestion",
-                subtitle = "Sub-route Batch siap. Implementasi BatchScreen dimulai di Phase 5.",
-                primaryActionLabel = "Kembali",
-                onPrimaryAction = { navController.popBackStack() },
+            BatchScreen(
+                onNavigateBack = { navController.popBackStack() },
+                onNavigateToQueue = {
+                    navController.navigate(ShoFastRoutes.QUEUE) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                },
             )
         }
     }

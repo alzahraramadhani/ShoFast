@@ -299,7 +299,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: Subteks toggle *Posting Langsung* mengikuti [`Docs/08`](./08_FIGMA_VS_FINAL_SPEC_DIFF.md) (Autopilot Accessibility, bukan tembak API Shopee).
   - **Suggested Commit**: `feat(ui): complete studio target device picker products and schedule`
 
-- [ ] **Micro-Step `5.4` — `BatchScreen` (Editor Bernomor, Target HP, Random Window & Async Progress)**
+- [x] **Micro-Step `5.4` — `BatchScreen` (Editor Bernomor, Target HP, Random Window & Async Progress)**
   - **Tujuan & File Target**: Membuat `BatchViewModel.kt` dan `BatchScreen.kt` (editor teks bernomor baris + validator live `1–6` produk per baris, Target HP A53/A54, `RandomWindowScheduleCard`, preview AI global, monitor progres async `202 Accepted` via SSE/polling, tombol retry baris gagal).
   - **Pre-Flight Collision Risk**: Inkonsistensi penomoran kartu (`3 Caption & Hashtag`) vs Figma/PRD; error pada 1 baris input harus jelas ditandai tanpa memblokir baris valid saat retry.
   - **Verification Gate**: Unit test parser format `Link TikTok | Link1, Link2` (uji 0, 1, 6, 7 produk, baris kosong, duplikat) + `./gradlew assembleDebug`.
