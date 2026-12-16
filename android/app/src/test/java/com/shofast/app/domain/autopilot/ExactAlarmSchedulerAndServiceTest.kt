@@ -420,12 +420,29 @@ class ExactAlarmSchedulerAndServiceTest {
 
         val notifHelper = AutopilotNotificationHelper(context)
         val stubHandler = Phase6StubAutopilotExecutionHandler(notifHelper, repository)
+        val unlockedKeyguardManager = KeyguardPromptManager(
+            unlockMonitor = object : KeyguardUnlockMonitor {
+                override fun isKeyguardLocked(): Boolean = false
+                override suspend fun awaitUserPresent(graceWindowMs: Long): Boolean = true
+            },
+            notificationHelper = notifHelper,
+            deviceSettingsDao = db.deviceSettingsDao(),
+            repository = repository,
+            exactAlarmScheduler = buildScheduler(
+                RecordingAlarmPlatform(),
+                RecordingPreDownloadScheduler(),
+                Instant.parse("2026-12-16T05:00:00Z"),
+            ),
+            clockProvider = { Instant.parse("2026-12-16T05:00:00Z") },
+            random = java.util.Random(1L),
+        )
         val service = Robolectric.buildService(AutopilotForegroundService::class.java).get().apply {
             queueDao = db.queueDao()
             securePrefs = prefs
             mediaStoreHelper = this@ExactAlarmSchedulerAndServiceTest.mediaStoreHelper
             preDownloadScheduler = RecordingPreDownloadScheduler()
             notificationHelper = notifHelper
+            keyguardPromptManager = unlockedKeyguardManager
             executionHandler = stubHandler
         }
 

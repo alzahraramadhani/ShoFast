@@ -14,6 +14,8 @@ import com.shofast.app.data.security.SecurePrefsManager
 import com.shofast.app.data.worker.PreDownloadScheduler
 import com.shofast.app.domain.autopilot.AutopilotExecutionHandler
 import com.shofast.app.domain.autopilot.AutopilotNotificationHelper
+import com.shofast.app.domain.autopilot.KeyguardGateResult
+import com.shofast.app.domain.autopilot.KeyguardPromptManager
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -47,6 +49,9 @@ class AutopilotForegroundService : Service() {
 
     @Inject
     lateinit var notificationHelper: AutopilotNotificationHelper
+
+    @Inject
+    lateinit var keyguardPromptManager: KeyguardPromptManager
 
     @Inject
     lateinit var executionHandler: AutopilotExecutionHandler
@@ -141,11 +146,22 @@ class AutopilotForegroundService : Service() {
         )
         runCatching { startForegroundCompat(updatedNotif) }
 
-        executionHandler.onReadyToExecute(
-            itemWithProducts = itemWithProducts,
-            triggerSource = triggerSource,
-        )
-        return true
+        // Daily Phone Keyguard Flow (Micro-Step 6.4): wait up to 10m if screen is locked
+        return when (keyguardPromptManager.awaitUnlockOrHandleTimeout(item)) {
+            is KeyguardGateResult.AlreadyUnlocked,
+            is KeyguardGateResult.UnlockedWithinGraceWindow,
+            -> {
+                executionHandler.onReadyToExecute(
+                    itemWithProducts = itemWithProducts,
+                    triggerSource = triggerSource,
+                )
+                true
+            }
+
+            is KeyguardGateResult.TimedOutRetryScheduled,
+            is KeyguardGateResult.TimedOutMaxRetriesExceeded,
+            -> false
+        }
     }
 
     private fun startForegroundCompat(notification: android.app.Notification) {

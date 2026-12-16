@@ -338,7 +338,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: Pastikan alarm hanya mengeksekusi item milik `currentDeviceId` dengan `status` valid (`ready`).
   - **Suggested Commit**: `feat(android): add exact alarm scheduler boot receivers and android 14 fgs`
 
-- [ ] **Micro-Step `6.4` — Alur Keyguard HP Harian (`isKeyguardLocked` → Notif → `ACTION_USER_PRESENT`)**
+- [x] **Micro-Step `6.4` — Alur Keyguard HP Harian (`isKeyguardLocked` → Notif → `ACTION_USER_PRESENT`)**
   - **Tujuan & File Target**: Membuat `KeyguardPromptManager.kt` & `UserPresentReceiver.kt` di `AutopilotForegroundService` (deteksi `KeyguardManager.isKeyguardLocked`; kirim notifikasi Heads-Up/Full-Screen prioritas tinggi *"Waktunya Posting Video #N — Buka kunci layar untuk memulai"*; tunggu `ACTION_USER_PRESENT` hingga 10 menit; jadwalkan Auto-Retry jika grace window habis).
   - **Pre-Flight Collision Risk**: `AccessibilityService` berjalan saat layar masih terkunci PIN/Sidik Jari akan menabrak lock screen dan gagal membuka Shopee.
   - **Verification Gate**: Unit test state transisi: layar terbuka langsung ke Overlay; layar terkunci memicu notif & menunggu unlock; unlock dalam 10m memicu Overlay; timeout >10m memicu retry.

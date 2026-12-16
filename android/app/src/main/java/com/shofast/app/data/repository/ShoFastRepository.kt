@@ -491,6 +491,52 @@ class ShoFastRepository @Inject constructor(
     }
 
     /**
+     * Records a transient auto-retry reschedule (e.g., `SCREEN_LOCKED_TIMEOUT` +5m + jitter)
+     * offline-first in Room and enqueues an idempotent `queue_status_update` mutation carrying
+     * `status`, `scheduled_at`, `retry_count`, and redacted `error_message`.
+     */
+    suspend fun scheduleTransientRetryOfflineFirst(
+        queueId: String,
+        newScheduledAtUtc: String,
+        newRetryCount: Int,
+        errorMessage: String?,
+    ) {
+        val current = queueDao.getQueueWithProducts(queueId)?.item
+            ?: throw IllegalArgumentException("Antrean $queueId tidak ditemukan di cache lokal.")
+        val nowIso = CanonicalTimestamp.nowUtc()
+        val normalizedScheduledAt = CanonicalTimestamp.normalizeToUtc(newScheduledAtUtc)
+        val safeRetry = newRetryCount.coerceIn(0, 5)
+        val safeError = errorMessage?.let { LogRedactor.redact(it) }
+        val preservedStatus = if (!current.localFilePath.isNullOrBlank()) "ready" else "scheduled"
+
+        queueDao.updateRetryScheduleLocally(
+            queueId = queueId,
+            newScheduledAt = normalizedScheduledAt,
+            status = preservedStatus,
+            retryCount = safeRetry,
+            errorMessage = safeError,
+            updatedAt = nowIso,
+        )
+
+        val payload = buildJsonObject {
+            put("status", preservedStatus)
+            put("scheduled_at", normalizedScheduledAt)
+            put("retry_count", safeRetry)
+            if (safeError != null) put("error_message", safeError)
+        }
+        pendingSyncDao.enqueue(
+            PendingSyncEntity(
+                clientMutationId = UUID.randomUUID().toString(),
+                mutationType = MUTATION_QUEUE_STATUS_UPDATE,
+                queueItemId = queueId,
+                expectedVersion = current.version,
+                payloadJson = payload.toString(),
+                occurredAt = nowIso,
+            ),
+        )
+    }
+
+    /**
      * Persists a PII-redacted automation log locally and queues idempotent upload to FastAPI.
      */
     suspend fun recordLocalLogOfflineFirst(
