@@ -361,6 +361,36 @@ class QueueViewModelTest {
         assertTrue("Item with pending offline mutation must NOT be pruned", db.queueDao().getQueueWithProducts("q-pending-local") != null)
     }
 
+    @Test
+    fun deviceMapDisplaysRevokedDeviceNamesAndOfflineRescheduleRejectsOtherDevice() = runBlocking {
+        val revokedId = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+        deviceCache.saveDevices(
+            listOf(
+                PairedDeviceSummary(deviceA53, "Samsung A53", "Akun 1", isActive = true),
+                PairedDeviceSummary(deviceA54, "Samsung A54", "Akun 2", isActive = true),
+                PairedDeviceSummary(revokedId, "Samsung A52 Lama", "Akun Lama", isActive = false),
+            ),
+        )
+        val origSchedule = CanonicalTimestamp.normalizeToUtc("2026-12-05T14:00:00+07:00")
+        seedQueueItem("q-revoked-history", 30L, revokedId, "completed")
+        seedQueueItem("q-other-offline", 31L, deviceA54, "scheduled", scheduledAt = origSchedule)
+
+        val vm = buildViewModel { error("PC offline") }
+        val state = withTimeout(5_000L) {
+            vm.uiState.first { it.deviceMap.containsKey(revokedId) }
+        }
+        assertEquals("A52 Lama", state.deviceMap[revokedId]?.shortBadgeLabel)
+
+        // Offline reschedule of A54's item from A53 must surface a clear Indonesian error and leave Room clean
+        vm.rescheduleRandom("q-other-offline")
+        val afterErr = withTimeout(5_000L) {
+            vm.uiState.first { it.busyItemId == null && it.errorMessage != null }
+        }
+        assertTrue(afterErr.errorMessage!!.contains("perangkat ini", ignoreCase = true))
+        assertEquals(origSchedule, db.queueDao().getQueueWithProducts("q-other-offline")!!.item.scheduledAt)
+        assertTrue(db.pendingSyncDao().getPendingBatch().isEmpty())
+    }
+
     private suspend fun seedQueueItem(
         id: String,
         seq: Long,

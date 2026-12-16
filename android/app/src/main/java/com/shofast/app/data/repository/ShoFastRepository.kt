@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -88,7 +89,11 @@ class ShoFastRepository @Inject constructor(
         deviceDirectoryCache = DeviceDirectoryCache.inMemory(json),
     )
 
-    fun observeAvailableDevices(): Flow<List<PairedDeviceSummary>> =
+    /**
+     * Observes all known owner devices (active and revoked/inactive) so QueueScreen can render
+     * human-readable device badges even for historical queue items from revoked phones.
+     */
+    fun observeAllKnownDevices(): Flow<List<PairedDeviceSummary>> =
         combine(
             deviceDirectoryCache.devicesFlow,
             securePrefs.currentDeviceIdFlow,
@@ -119,11 +124,15 @@ class ShoFastRepository @Inject constructor(
             }
         }
 
+    /**
+     * Observes strictly active paired devices for Studio & Batch target-device pickers.
+     */
+    fun observeAvailableDevices(): Flow<List<PairedDeviceSummary>> =
+        observeAllKnownDevices().map { devices -> devices.filter { it.isActive } }
+
     suspend fun refreshDevicesFromServer(): List<PairedDeviceSummary> {
         val response = apiClient.listDevices()
-        val summaries = response.items
-            .filter { it.isActive }
-            .map { it.toSummary() }
+        val summaries = response.items.map { it.toSummary() }
         deviceDirectoryCache.saveDevices(summaries)
         return summaries
     }
@@ -134,10 +143,7 @@ class ShoFastRepository @Inject constructor(
     suspend fun fetchQueueItemDetail(queueId: String): QueueItemWithProducts {
         val dto = apiClient.getQueueItem(queueId)
         val existing = queueDao.getQueueWithProducts(queueId)?.item
-        val entity = dto.toEntity(
-            existingLocalFilePath = existing?.localFilePath,
-            existingLocalThumbPath = existing?.localThumbnailPath,
-        )
+        val entity = mapServerQueueDto(dto = dto, existing = existing)
         val products = dto.products.map { it.toEntity() }
         queueDao.replaceQueueItemWithProducts(entity, products)
         return QueueItemWithProducts(entity, products)
@@ -158,9 +164,10 @@ class ShoFastRepository @Inject constructor(
     ): QueueItemWithProducts {
         val dto = apiClient.updateQueueItem(queueId, request)
         val existing = queueDao.getQueueWithProducts(queueId)?.item
-        val entity = dto.toEntity(
-            existingLocalFilePath = if (clearLocalMedia) null else existing?.localFilePath,
-            existingLocalThumbPath = if (clearLocalMedia) null else existing?.localThumbnailPath,
+        val entity = mapServerQueueDto(
+            dto = dto,
+            existing = existing,
+            forceClearLocalMedia = clearLocalMedia,
         )
         val products = dto.products.map { it.toEntity() }
         queueDao.replaceQueueItemWithProducts(entity, products)
@@ -170,7 +177,8 @@ class ShoFastRepository @Inject constructor(
     /**
      * Reschedules a queue item to a new random WIB slot (>=45m cooldown).
      * Uses FastAPI online when reachable; falls back to offline LocalRandomRescheduler
-     * when PC/VPS is unreachable, while preserving staged local MP4 files.
+     * ONLY for items owned by the current device (preventing 403 FORBIDDEN_DEVICE_SCOPE
+     * errors during `/api/v1/sync/offline-batch` replay), while preserving staged local MP4 files.
      */
     suspend fun rescheduleQueueItemRandom(queueId: String): ZonedDateTime {
         val existing = queueDao.getQueueWithProducts(queueId)?.item
@@ -182,10 +190,7 @@ class ShoFastRepository @Inject constructor(
                         expectedVersion = existing?.version,
                     ),
                 )
-                val entity = dto.toEntity(
-                    existingLocalFilePath = existing?.localFilePath,
-                    existingLocalThumbPath = existing?.localThumbnailPath,
-                )
+                val entity = mapServerQueueDto(dto = dto, existing = existing)
                 queueDao.replaceQueueItemWithProducts(entity, dto.products.map { it.toEntity() })
                 return CanonicalTimestamp.parseToZoneOrNull(
                     entity.scheduledAt,
@@ -196,8 +201,17 @@ class ShoFastRepository @Inject constructor(
             } catch (ex: com.shofast.app.data.remote.ShoFastApiException) {
                 throw ex
             } catch (_: Exception) {
-                // Server unreachable -> offline-first local random reschedule
+                // Server unreachable -> offline-first local random reschedule (current device only)
             }
+        }
+        val currentDeviceId = securePrefs.getDeviceId()
+        if (existing == null) {
+            throw IllegalArgumentException("Antrean $queueId tidak ditemukan di cache lokal.")
+        }
+        if (currentDeviceId.isNullOrBlank() || existing.targetDeviceId != currentDeviceId) {
+            throw IllegalStateException(
+                "Jadwal ulang offline hanya didukung untuk antrean perangkat ini. Hubungkan ke server untuk mengubah antrean perangkat lain.",
+            )
         }
         return rescheduleLocallyOnOverlayCancel(queueId)
     }
@@ -205,10 +219,7 @@ class ShoFastRepository @Inject constructor(
     suspend fun retryQueueItem(queueId: String): QueueItemWithProducts {
         val existing = queueDao.getQueueWithProducts(queueId)?.item
         val dto = apiClient.retryQueueItem(queueId)
-        val entity = dto.toEntity(
-            existingLocalFilePath = existing?.localFilePath,
-            existingLocalThumbPath = existing?.localThumbnailPath,
-        )
+        val entity = mapServerQueueDto(dto = dto, existing = existing)
         val products = dto.products.map { it.toEntity() }
         queueDao.replaceQueueItemWithProducts(entity, products)
         return QueueItemWithProducts(entity, products)
@@ -268,27 +279,45 @@ class ShoFastRepository @Inject constructor(
         deviceSettingsDao.observeSettings(deviceId)
 
     suspend fun refreshQueueFromServer(deviceId: String? = null): List<QueueEntity> {
-        val response = apiClient.listQueueItems(deviceId = deviceId, limit = 100)
+        val fetchedDtos = LinkedHashMap<String, QueueItemResponseDto>()
+        var offset = 0
+        var lastTotal = 0
+        var reachedEnd = false
+
+        for (page in 0 until MAX_QUEUE_REFRESH_PAGES) {
+            val response = apiClient.listQueueItems(
+                deviceId = deviceId,
+                limit = QUEUE_REFRESH_PAGE_SIZE,
+                offset = offset,
+            )
+            lastTotal = response.total
+            for (dto in response.items) {
+                fetchedDtos[dto.id] = dto
+            }
+            offset += response.items.size
+            if (response.items.isEmpty() || offset >= response.total) {
+                reachedEnd = true
+                break
+            }
+        }
+
         val pendingQueueIds = pendingSyncDao.getPendingQueueItemIds().toSet()
-        val serverIds = response.items.mapTo(HashSet(response.items.size)) { it.id }
+        val serverIds = fetchedDtos.keys
         val entities = mutableListOf<QueueEntity>()
-        for (dto in response.items) {
+        for (dto in fetchedDtos.values) {
             val existing = queueDao.getQueueWithProducts(dto.id)?.item
             // Never clobber local offline mutations before PendingSync replay completes
             if (dto.id in pendingQueueIds && existing != null) {
                 entities.add(existing)
                 continue
             }
-            val entity = dto.toEntity(
-                existingLocalFilePath = existing?.localFilePath,
-                existingLocalThumbPath = existing?.localThumbnailPath,
-            )
+            val entity = mapServerQueueDto(dto = dto, existing = existing)
             val products = dto.products.map { it.toEntity() }
             queueDao.replaceQueueItemWithProducts(entity, products)
             entities.add(entity)
         }
-        // Reconcile items deleted on server/another device only when the response is complete (not paginated)
-        if (response.total <= response.items.size) {
+        // Reconcile items deleted on server/another device only when pagination reached the full dataset
+        if (reachedEnd && lastTotal <= offset) {
             val localScopedIds = if (deviceId.isNullOrBlank()) {
                 queueDao.getAllQueueIds()
             } else {
@@ -354,6 +383,10 @@ class ShoFastRepository @Inject constructor(
         val existingWithProducts = queueDao.getQueueWithProducts(queueId)
             ?: throw IllegalArgumentException("Antrean $queueId tidak ditemukan di cache lokal.")
         val item = existingWithProducts.item
+        val currentDeviceId = securePrefs.getDeviceId()
+        require(currentDeviceId.isNullOrBlank() || item.targetDeviceId == currentDeviceId) {
+            "Jadwal ulang offline hanya didukung untuk antrean perangkat ini."
+        }
         require(item.status != "completed") {
             "Antrean yang sudah selesai (completed) tidak dapat dijadwalkan ulang."
         }
@@ -627,7 +660,7 @@ class ShoFastRepository @Inject constructor(
                 val fresh = apiClient.getQueueItem(queueId)
                 val existing = queueDao.getQueueWithProducts(queueId)?.item
                 queueDao.replaceQueueItemWithProducts(
-                    fresh.toEntity(existing?.localFilePath, existing?.localThumbnailPath),
+                    mapServerQueueDto(dto = fresh, existing = existing),
                     fresh.products.map { it.toEntity() },
                 )
             } catch (ex: CancellationException) {
@@ -642,6 +675,30 @@ class ShoFastRepository @Inject constructor(
             duplicateIgnoredCount = duplicated,
             versionConflictCount = conflicts,
             errorCount = errors,
+        )
+    }
+
+    private fun shouldPreserveLocalMedia(
+        existing: QueueEntity?,
+        incoming: QueueItemResponseDto,
+    ): Boolean {
+        if (existing == null) return false
+        return incoming.backendTaskId == existing.backendTaskId &&
+            incoming.targetDeviceId == existing.targetDeviceId &&
+            incoming.tiktokUrl == existing.tiktokUrl
+    }
+
+    private fun mapServerQueueDto(
+        dto: QueueItemResponseDto,
+        existing: QueueEntity?,
+        forceClearLocalMedia: Boolean = false,
+    ): QueueEntity {
+        val mediaChanged = existing != null && !shouldPreserveLocalMedia(existing, dto)
+        val invalidateLocal = forceClearLocalMedia || mediaChanged
+        return dto.toEntity(
+            existingLocalFilePath = if (invalidateLocal) null else existing?.localFilePath,
+            existingLocalThumbPath = if (invalidateLocal) null else existing?.localThumbnailPath,
+            allowServerLocalFilePath = !invalidateLocal,
         )
     }
 
@@ -662,12 +719,15 @@ class ShoFastRepository @Inject constructor(
         const val MUTATION_QUEUE_RESCHEDULE = "queue_reschedule"
         const val MUTATION_LOG_CREATE = "log_create"
         private const val MAX_SYNC_WAVES = 20
+        internal const val QUEUE_REFRESH_PAGE_SIZE = 100
+        internal const val MAX_QUEUE_REFRESH_PAGES = 10
     }
 }
 
 fun QueueItemResponseDto.toEntity(
     existingLocalFilePath: String? = null,
     existingLocalThumbPath: String? = null,
+    allowServerLocalFilePath: Boolean = true,
 ): QueueEntity = QueueEntity(
     id = id,
     sequenceNumber = sequenceNumber,
@@ -684,7 +744,7 @@ fun QueueItemResponseDto.toEntity(
     thumbnailUrl = thumbnailUrl,
     backendTaskId = backendTaskId,
     processedDownloadUrl = processedDownloadUrl,
-    localFilePath = existingLocalFilePath ?: localFilePath,
+    localFilePath = existingLocalFilePath ?: if (allowServerLocalFilePath) localFilePath else null,
     localThumbnailPath = existingLocalThumbPath,
     fileHashSha256 = fileHashSha256,
     captionText = captionText,

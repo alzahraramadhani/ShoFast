@@ -710,6 +710,454 @@ class ShoFastRepositorySyncTest {
         assertEquals(listOf("log-tied-second", "log-tied-first"), tiedOrder)
     }
 
+    @Test
+    fun refreshAndDetailInvalidateStaleLocalMediaWhenTaskDeviceOrUrlChangesAndPreserveWhenUnchanged() = runTest {
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-same",
+                seq = 60L,
+                deviceId = deviceA53,
+                scheduledAt = "2026-12-05T10:00:00+07:00",
+                localFilePath = "/staging/same.mp4",
+                status = "ready",
+                version = 1,
+            ).copy(backendTaskId = "sf_task_same_0001", localThumbnailPath = "/staging/same.webp"),
+        )
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-new-task",
+                seq = 61L,
+                deviceId = deviceA53,
+                scheduledAt = "2026-12-05T11:00:00+07:00",
+                localFilePath = "/staging/old_task.mp4",
+                status = "ready",
+                version = 1,
+            ).copy(backendTaskId = "sf_task_old_0001", localThumbnailPath = "/staging/old_task.webp"),
+        )
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-reassigned",
+                seq = 62L,
+                deviceId = deviceA53,
+                scheduledAt = "2026-12-05T12:00:00+07:00",
+                localFilePath = "/staging/reassigned.mp4",
+                status = "ready",
+                version = 1,
+            ).copy(backendTaskId = "sf_task_reassigned1", localThumbnailPath = "/staging/reassigned.webp"),
+        )
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-url-changed",
+                seq = 63L,
+                deviceId = deviceA53,
+                scheduledAt = "2026-12-05T13:00:00+07:00",
+                localFilePath = "/staging/old_url.mp4",
+                status = "ready",
+                version = 1,
+            ).copy(backendTaskId = "sf_task_url_00001", localThumbnailPath = "/staging/old_url.webp"),
+        )
+
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/queue" -> respond(
+                    content = """
+                        {
+                          "items": [
+                            {
+                              "id": "q-same",
+                              "sequence_number": 60,
+                              "owner_id": "owner-1",
+                              "target_device_id": "$deviceA53",
+                              "tiktok_url": "https://vt.tiktok.com/q-same",
+                              "video_title": "Updated Caption Only",
+                              "video_duration_sec": 30,
+                              "video_size_bytes": 1000,
+                              "backend_task_id": "sf_task_same_0001",
+                              "caption_text": "Edited caption",
+                              "hashtags": ["#Promo"],
+                              "is_immediate": false,
+                              "scheduled_at": "2026-12-05T10:30:00+07:00",
+                              "status": "ready",
+                              "retry_count": 0,
+                              "version": 2,
+                              "products": [],
+                              "created_at": "2026-12-05T08:00:00Z",
+                              "updated_at": "2026-12-05T09:00:00Z"
+                            },
+                            {
+                              "id": "q-new-task",
+                              "sequence_number": 61,
+                              "owner_id": "owner-1",
+                              "target_device_id": "$deviceA53",
+                              "tiktok_url": "https://vt.tiktok.com/q-new-task",
+                              "video_title": "Replaced Video",
+                              "video_duration_sec": 30,
+                              "video_size_bytes": 1000,
+                              "backend_task_id": "sf_task_new_0002",
+                              "local_file_path": "/stale/server_path.mp4",
+                              "caption_text": "cap",
+                              "hashtags": [],
+                              "is_immediate": false,
+                              "scheduled_at": "2026-12-05T11:00:00+07:00",
+                              "status": "scheduled",
+                              "retry_count": 0,
+                              "version": 2,
+                              "products": [],
+                              "created_at": "2026-12-05T08:00:00Z",
+                              "updated_at": "2026-12-05T09:00:00Z"
+                            },
+                            {
+                              "id": "q-reassigned",
+                              "sequence_number": 62,
+                              "owner_id": "owner-1",
+                              "target_device_id": "$deviceA54",
+                              "tiktok_url": "https://vt.tiktok.com/q-reassigned",
+                              "video_title": "Moved to A54",
+                              "video_duration_sec": 30,
+                              "video_size_bytes": 1000,
+                              "backend_task_id": "sf_task_reassigned1",
+                              "caption_text": "cap",
+                              "hashtags": [],
+                              "is_immediate": false,
+                              "scheduled_at": "2026-12-05T12:00:00+07:00",
+                              "status": "scheduled",
+                              "retry_count": 0,
+                              "version": 2,
+                              "products": [],
+                              "created_at": "2026-12-05T08:00:00Z",
+                              "updated_at": "2026-12-05T09:00:00Z"
+                            }
+                          ],
+                          "total": 3,
+                          "counts_by_tab": {"scheduled": 3, "processing": 0, "completed": 0, "failed": 0},
+                          "server_time": "2026-12-05T09:00:00Z"
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                "/api/v1/queue/q-url-changed" -> respond(
+                    content = """
+                        {
+                          "id": "q-url-changed",
+                          "sequence_number": 63,
+                          "owner_id": "owner-1",
+                          "target_device_id": "$deviceA53",
+                          "tiktok_url": "https://vt.tiktok.com/brand-new-url",
+                          "video_title": "New URL",
+                          "video_duration_sec": 30,
+                          "video_size_bytes": 1000,
+                          "backend_task_id": "sf_task_url_00001",
+                          "caption_text": "cap",
+                          "hashtags": [],
+                          "is_immediate": false,
+                          "scheduled_at": "2026-12-05T13:00:00+07:00",
+                          "status": "scheduled",
+                          "retry_count": 0,
+                          "version": 2,
+                          "products": [],
+                          "created_at": "2026-12-05T08:00:00Z",
+                          "updated_at": "2026-12-05T09:00:00Z"
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                else -> error("Unexpected request: ${request.url}")
+            }
+        }
+
+        val repo = createRepository(engine)
+        repo.refreshQueueFromServer()
+
+        val same = db.queueDao().getQueueWithProducts("q-same")!!.item
+        assertEquals("/staging/same.mp4", same.localFilePath)
+        assertEquals("/staging/same.webp", same.localThumbnailPath)
+        assertEquals("Edited caption", same.captionText)
+
+        val newTask = db.queueDao().getQueueWithProducts("q-new-task")!!.item
+        assertNull("Changed backendTaskId must invalidate localFilePath", newTask.localFilePath)
+        assertNull("Changed backendTaskId must invalidate localThumbnailPath", newTask.localThumbnailPath)
+
+        val reassigned = db.queueDao().getQueueWithProducts("q-reassigned")!!.item
+        assertNull("Changed targetDeviceId must invalidate localFilePath", reassigned.localFilePath)
+        assertNull("Changed targetDeviceId must invalidate localThumbnailPath", reassigned.localThumbnailPath)
+
+        // Now test fetchQueueItemDetail with changed tiktokUrl (re-insert first since refresh pruned it)
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-url-changed",
+                seq = 63L,
+                deviceId = deviceA53,
+                scheduledAt = "2026-12-05T13:00:00+07:00",
+                localFilePath = "/staging/old_url.mp4",
+                status = "ready",
+                version = 1,
+            ).copy(backendTaskId = "sf_task_url_00001", localThumbnailPath = "/staging/old_url.webp"),
+        )
+        val detail = repo.fetchQueueItemDetail("q-url-changed").item
+        assertNull("Changed tiktokUrl on detail must invalidate localFilePath", detail.localFilePath)
+        assertNull("Changed tiktokUrl on detail must invalidate localThumbnailPath", detail.localThumbnailPath)
+    }
+
+    @Test
+    fun offlineRescheduleRejectsOtherDeviceItemToAvoid403SyncTrap() = runTest {
+        val originalSchedule = CanonicalTimestamp.normalizeToUtc("2026-12-05T12:00:00+07:00")
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-other-device",
+                seq = 70L,
+                deviceId = deviceA54,
+                scheduledAt = originalSchedule,
+                status = "scheduled",
+                version = 1,
+            ),
+        )
+
+        val offlineRepo = createRepository(MockEngine { error("PC offline") })
+
+        var thrown: Throwable? = null
+        try {
+            offlineRepo.rescheduleQueueItemRandom("q-other-device")
+        } catch (ex: Throwable) {
+            thrown = ex
+        }
+        assertNotNull("Offline reschedule for another device must fail", thrown)
+        assertTrue(thrown is IllegalStateException)
+        assertTrue(thrown!!.message!!.contains("perangkat ini", ignoreCase = true))
+
+        // Must NOT touch Room schedule and must NOT enqueue a doomed 403 PendingSync mutation
+        val untouched = db.queueDao().getQueueWithProducts("q-other-device")!!.item
+        assertEquals(originalSchedule, untouched.scheduledAt)
+        assertTrue(db.pendingSyncDao().getPendingBatch().isEmpty())
+
+        // Online reschedule for another device via FastAPI MUST still succeed
+        val onlineRepo = createRepository(
+            MockEngine { request ->
+                assertEquals("/api/v1/queue/q-other-device/reschedule", request.url.encodedPath)
+                respond(
+                    content = """
+                        {
+                          "id": "q-other-device",
+                          "sequence_number": 70,
+                          "owner_id": "owner-1",
+                          "target_device_id": "$deviceA54",
+                          "tiktok_url": "https://vt.tiktok.com/q-other-device",
+                          "video_title": "Video 70",
+                          "video_duration_sec": 30,
+                          "video_size_bytes": 1000,
+                          "caption_text": "",
+                          "hashtags": [],
+                          "is_immediate": false,
+                          "scheduled_at": "2026-12-05T08:30:00Z",
+                          "status": "scheduled",
+                          "retry_count": 0,
+                          "version": 2,
+                          "products": [],
+                          "created_at": "2026-12-05T08:00:00Z",
+                          "updated_at": "2026-12-05T08:10:00Z"
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+            },
+        )
+        val onlineSlot = onlineRepo.rescheduleQueueItemRandom("q-other-device")
+        assertEquals(15, onlineSlot.hour)
+        assertEquals(30, onlineSlot.minute)
+        assertEquals(2, db.queueDao().getQueueWithProducts("q-other-device")!!.item.version)
+    }
+
+    @Test
+    fun refreshDevicesCachesRevokedDevicesForLabelsWhilePickersStayActiveOnly() = runTest {
+        val revokedDeviceId = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+        val repo = createRepository(
+            MockEngine { request ->
+                assertEquals("/api/v1/devices", request.url.encodedPath)
+                respond(
+                    content = """
+                        {
+                          "items": [
+                            {
+                              "id": "$deviceA53",
+                              "owner_id": "owner-1",
+                              "device_name": "Samsung A53",
+                              "shopee_account_label": "Akun 1",
+                              "is_active": true,
+                              "created_at": "2026-12-01T08:00:00Z"
+                            },
+                            {
+                              "id": "$deviceA54",
+                              "owner_id": "owner-1",
+                              "device_name": "Samsung A54",
+                              "shopee_account_label": "Akun 2",
+                              "is_active": true,
+                              "created_at": "2026-12-01T08:00:00Z"
+                            },
+                            {
+                              "id": "$revokedDeviceId",
+                              "owner_id": "owner-1",
+                              "device_name": "Samsung A52 Lama",
+                              "shopee_account_label": "Akun Lama",
+                              "is_active": false,
+                              "created_at": "2026-11-01T08:00:00Z"
+                            }
+                          ]
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+            },
+        )
+
+        repo.refreshDevicesFromServer()
+
+        val pickerDevices = repo.observeAvailableDevices().first()
+        assertEquals(listOf(deviceA53, deviceA54), pickerDevices.map { it.id })
+        assertTrue(pickerDevices.all { it.isActive })
+
+        val allKnownDevices = repo.observeAllKnownDevices().first()
+        assertEquals(3, allKnownDevices.size)
+        val revoked = allKnownDevices.firstOrNull { it.id == revokedDeviceId }
+        assertNotNull("Revoked device must remain in observeAllKnownDevices for QueueScreen badges", revoked)
+        assertFalse(revoked!!.isActive)
+        assertEquals("A52 Lama", revoked.shortBadgeLabel)
+    }
+
+    @Test
+    fun refreshQueuePaginatesBeyond100ItemsReconcilesDeletionsAndCapsAt10Pages() = runTest {
+        // Seed a stale item that was deleted on server
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-stale-deleted",
+                seq = 999L,
+                deviceId = deviceA53,
+                scheduledAt = "2026-12-05T10:00:00+07:00",
+                status = "scheduled",
+            ),
+        )
+
+        val totalItems = 230
+        val observedOffsets = mutableListOf<Int>()
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/queue", request.url.encodedPath)
+            val limit = request.url.parameters["limit"]!!.toInt()
+            val offset = request.url.parameters["offset"]!!.toInt()
+            observedOffsets.add(offset)
+            val end = minOf(offset + limit, totalItems)
+            val itemsJson = (offset until end).joinToString(",") { idx ->
+                """
+                    {
+                      "id": "q-page-$idx",
+                      "sequence_number": ${idx + 1},
+                      "owner_id": "owner-1",
+                      "target_device_id": "$deviceA53",
+                      "tiktok_url": "https://vt.tiktok.com/p$idx",
+                      "video_title": "Video $idx",
+                      "video_duration_sec": 20,
+                      "video_size_bytes": 512,
+                      "caption_text": "",
+                      "hashtags": [],
+                      "is_immediate": false,
+                      "scheduled_at": "2026-12-05T04:00:00Z",
+                      "status": "scheduled",
+                      "retry_count": 0,
+                      "version": 1,
+                      "products": [],
+                      "created_at": "2026-12-05T03:00:00Z",
+                      "updated_at": "2026-12-05T03:00:00Z"
+                    }
+                """.trimIndent()
+            }
+            respond(
+                content = """
+                    {
+                      "items": [$itemsJson],
+                      "total": $totalItems,
+                      "counts_by_tab": {"scheduled": $totalItems, "processing": 0, "completed": 0, "failed": 0},
+                      "server_time": "2026-12-05T03:05:00Z"
+                    }
+                """.trimIndent(),
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        }
+
+        val repo = createRepository(engine)
+        val synced = repo.refreshQueueFromServer()
+
+        assertEquals(listOf(0, 100, 200), observedOffsets)
+        assertEquals(totalItems, synced.size)
+        assertEquals(totalItems, db.queueDao().getAllQueueIds().size)
+        assertNull("Stale item must be reconciled once all pages finish", db.queueDao().getQueueWithProducts("q-stale-deleted"))
+
+        // Now verify page cap (10 pages = 1000 items) does NOT falsely prune unreached items when total > 1000
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity(
+                id = "q-unreached-page-11",
+                seq = 1200L,
+                deviceId = deviceA53,
+                scheduledAt = "2026-12-05T10:00:00+07:00",
+                status = "scheduled",
+            ),
+        )
+        var cappedRequestCount = 0
+        val cappedRepo = createRepository(
+            MockEngine { request ->
+                cappedRequestCount++
+                val offset = request.url.parameters["offset"]!!.toInt()
+                val itemsJson = (offset until offset + 100).joinToString(",") { idx ->
+                    """
+                        {
+                          "id": "q-cap-$idx",
+                          "sequence_number": ${idx + 1},
+                          "owner_id": "owner-1",
+                          "target_device_id": "$deviceA53",
+                          "tiktok_url": "https://vt.tiktok.com/c$idx",
+                          "video_title": "Cap $idx",
+                          "video_duration_sec": 20,
+                          "video_size_bytes": 512,
+                          "caption_text": "",
+                          "hashtags": [],
+                          "is_immediate": false,
+                          "scheduled_at": "2026-12-05T04:00:00Z",
+                          "status": "scheduled",
+                          "retry_count": 0,
+                          "version": 1,
+                          "products": [],
+                          "created_at": "2026-12-05T03:00:00Z",
+                          "updated_at": "2026-12-05T03:00:00Z"
+                        }
+                    """.trimIndent()
+                }
+                respond(
+                    content = """
+                        {
+                          "items": [$itemsJson],
+                          "total": 1150,
+                          "counts_by_tab": {"scheduled": 1150, "processing": 0, "completed": 0, "failed": 0},
+                          "server_time": "2026-12-05T03:05:00Z"
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+            },
+        )
+
+        val cappedSynced = cappedRepo.refreshQueueFromServer()
+        assertEquals(ShoFastRepository.MAX_QUEUE_REFRESH_PAGES, cappedRequestCount)
+        assertEquals(1000, cappedSynced.size)
+        assertNotNull(
+            "When capped before total, unreached Room items must NOT be pruned",
+            db.queueDao().getQueueWithProducts("q-unreached-page-11"),
+        )
+    }
+
     private fun createRepository(engine: MockEngine): ShoFastRepository {
         val httpClient = HttpClient(engine) {
             install(ContentNegotiation) { json(json) }

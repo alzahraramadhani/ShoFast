@@ -89,7 +89,7 @@ class DeviceDirectoryCache(
 
     fun saveDevices(devices: List<PairedDeviceSummary>) {
         val normalized = devices
-            .filter { it.id.isNotBlank() && it.isActive }
+            .filter { it.id.isNotBlank() }
             .distinctBy { it.id }
         _devicesFlow.value = normalized
         runCatching {

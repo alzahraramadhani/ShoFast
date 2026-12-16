@@ -95,7 +95,7 @@ class QueueViewModel @Inject constructor(
 
     val uiState: StateFlow<QueueUiState> = combine(
         repository.observeAllQueue(),
-        repository.observeAvailableDevices(),
+        repository.observeAllKnownDevices(),
         securePrefs.currentDeviceIdFlow,
         controls,
     ) { allItems, devices, currentDeviceId, ctrl ->

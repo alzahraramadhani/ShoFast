@@ -63,13 +63,59 @@ class ShoFastFormattersTest {
         assertEquals("0:00", ShoFastFormatters.formatDuration(-3))
         assertEquals("12.5 MB", ShoFastFormatters.formatFileSizeMb((12.5 * 1024 * 1024).toLong()))
 
+        // Absolute ShoFast media URLs rewrite scheme://host:port to configured serverBaseUrl
+        // while preserving rawPath and host-agnostic ?exp=&sig= params (fixes LAN/Tailscale localhost mismatch)
+        val validSig = "a".repeat(64)
+        val rewrittenVideoUrl = ShoFastFormatters.resolveMediaUrl(
+            "http://localhost:8000/api/v1/videos/download/sf_0123456789abcdef?exp=1893456000&sig=$validSig",
+            "http://192.168.1.10:8000/",
+        )
         assertEquals(
-            "https://api.shofast.id/api/v1/thumbnails/sf_123?exp=1&sig=ab",
+            "http://192.168.1.10:8000/api/v1/videos/download/sf_0123456789abcdef?exp=1893456000&sig=$validSig",
+            rewrittenVideoUrl,
+        )
+        org.junit.Assert.assertTrue(
+            ClientUrlValidator.isAuthorizedSignedVideoUrl(rewrittenVideoUrl, "http://192.168.1.10:8000"),
+        )
+
+        assertEquals(
+            "http://100.64.0.5:8000/api/v1/thumbnails/sf_0123456789abcdef?exp=1&sig=ab",
+            ShoFastFormatters.resolveMediaUrl(
+                "http://127.0.0.1:8000/api/v1/thumbnails/sf_0123456789abcdef?exp=1&sig=ab",
+                "http://100.64.0.5:8000",
+            ),
+        )
+        assertEquals(
+            "http://192.168.1.10:8000/api/v1/thumbnails/sf_123?exp=1&sig=ab",
             ShoFastFormatters.resolveMediaUrl(
                 "https://api.shofast.id/api/v1/thumbnails/sf_123?exp=1&sig=ab",
                 "http://192.168.1.10:8000",
             ),
         )
+        // Null/blank serverBaseUrl keeps absolute media URL intact
+        assertEquals(
+            "https://api.shofast.id/api/v1/thumbnails/sf_123?exp=1&sig=ab",
+            ShoFastFormatters.resolveMediaUrl(
+                "https://api.shofast.id/api/v1/thumbnails/sf_123?exp=1&sig=ab",
+                null,
+            ),
+        )
+        // External CDN URLs (e.g., Shopee product thumbnails) and non-media paths stay untouched
+        assertEquals(
+            "https://down-id.img.susercontent.com/file/id-11134207-7r98o-abc123",
+            ShoFastFormatters.resolveMediaUrl(
+                "https://down-id.img.susercontent.com/file/id-11134207-7r98o-abc123",
+                "http://192.168.1.10:8000",
+            ),
+        )
+        assertEquals(
+            "https://cdn.example.com/api/v1/other/asset.jpg",
+            ShoFastFormatters.resolveMediaUrl(
+                "https://cdn.example.com/api/v1/other/asset.jpg",
+                "http://192.168.1.10:8000",
+            ),
+        )
+        // Relative backend media paths resolve against serverBaseUrl
         assertEquals(
             "http://192.168.1.10:8000/api/v1/thumbnails/sf_123?exp=1&sig=ab",
             ShoFastFormatters.resolveMediaUrl(

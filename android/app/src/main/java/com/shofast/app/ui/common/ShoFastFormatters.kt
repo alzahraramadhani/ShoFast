@@ -2,6 +2,7 @@ package com.shofast.app.ui.common
 
 import com.shofast.app.data.local.CanonicalTimestamp
 import com.shofast.app.domain.scheduler.LocalRandomRescheduler
+import java.net.URI
 import java.text.NumberFormat
 import java.time.Duration
 import java.time.Instant
@@ -131,18 +132,58 @@ object ShoFastFormatters {
         return "Rp ${nf.format(amount)}"
     }
 
+    private const val SIGNED_VIDEO_DOWNLOAD_PREFIX = "/api/v1/videos/download/"
+    private const val SIGNED_THUMBNAIL_PREFIX = "/api/v1/thumbnails/"
+
     /**
      * Resolves a backend-provided signed media URL (absolute or relative) safely.
+     *
+     * For ShoFast signed media paths (`/api/v1/videos/download/...` and `/api/v1/thumbnails/...`),
+     * rewrites `scheme://host:port` to the phone's configured `serverBaseUrl` while preserving
+     * `rawPath` and `?exp=&sig=` (HMAC signatures in `media_signer.py` are host-agnostic).
+     * This prevents `localhost` / LAN / Tailscale host mismatches from breaking ExoPlayer or Coil
+     * while leaving external CDN URLs (e.g., Shopee product thumbnails) untouched.
      */
     fun resolveMediaUrl(rawUrl: String?, serverBaseUrl: String?): String? {
         val cleaned = rawUrl?.trim().orEmpty()
         if (cleaned.isEmpty()) return null
+        val base = serverBaseUrl?.trim()?.trimEnd('/').orEmpty()
+
         if (cleaned.startsWith("http://", ignoreCase = true) ||
             cleaned.startsWith("https://", ignoreCase = true)
         ) {
-            return cleaned
+            if (base.isEmpty()) return cleaned
+            val parsed = try {
+                URI(cleaned)
+            } catch (_: Exception) {
+                return cleaned
+            }
+            val rawPath = parsed.rawPath.orEmpty()
+            val isShoFastMediaPath =
+                rawPath.startsWith(SIGNED_VIDEO_DOWNLOAD_PREFIX) ||
+                    rawPath.startsWith(SIGNED_THUMBNAIL_PREFIX)
+            if (!isShoFastMediaPath) {
+                return cleaned
+            }
+            val baseUri = try {
+                URI(base)
+            } catch (_: Exception) {
+                return cleaned
+            }
+            val baseScheme = baseUri.scheme?.lowercase(Locale.US)
+            val baseHost = baseUri.host?.lowercase(Locale.US)
+            if ((baseScheme != "http" && baseScheme != "https") ||
+                baseHost.isNullOrBlank() ||
+                !baseUri.rawUserInfo.isNullOrEmpty()
+            ) {
+                return cleaned
+            }
+            val basePort = if (baseUri.port != -1) ":${baseUri.port}" else ""
+            val baseOrigin = "$baseScheme://$baseHost$basePort"
+            val querySuffix = parsed.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+            return "$baseOrigin$rawPath$querySuffix"
         }
-        val base = serverBaseUrl?.trim()?.trimEnd('/').orEmpty()
+
         if (base.isEmpty()) return null
         val path = if (cleaned.startsWith("/")) cleaned else "/$cleaned"
         return "$base$path"

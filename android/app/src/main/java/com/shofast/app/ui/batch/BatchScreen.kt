@@ -16,10 +16,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -146,7 +144,6 @@ fun BatchScreen(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) { data ->
             Snackbar(
@@ -242,11 +239,11 @@ internal fun BatchScreenContent(
             .background(ShoFastColors.BackgroundCream),
     ) {
         // Local Top Bar for Batch Screen (Figma Batch Page.svg)
+        // Status bar & nav bar insets are already applied by ShoFastAppShell Scaffold -> ShoFastNavHost.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(ShoFastColors.BackgroundCream)
-                .statusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -385,8 +382,7 @@ internal fun BatchScreenContent(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
-                        .navigationBarsPadding(),
+                        .height(54.dp),
                 ) {
                     if (state.isSubmittingBatch) {
                         CircularProgressIndicator(
