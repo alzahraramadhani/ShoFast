@@ -700,6 +700,10 @@ class StudioViewModel @Inject constructor(
                             queueId = queueId,
                         )
                     }
+                    autopilotActionBridge.triggerSyncAndPreDownload(
+                        queueId = if (mediaInvalidated) updated.item.id else null,
+                        reason = "studio_edit",
+                    )
 
                     hasFreshFetchInEdit = false
                     originalEditTiktokUrl = updated.item.tiktokUrl
@@ -761,6 +765,10 @@ class StudioViewModel @Inject constructor(
                             )
                         }
                     } else {
+                        autopilotActionBridge.triggerSyncAndPreDownload(
+                            queueId = created.item.id,
+                            reason = "studio_create",
+                        )
                         _uiState.update {
                             it.copy(
                                 isSubmitting = false,

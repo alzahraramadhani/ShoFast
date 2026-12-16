@@ -39,6 +39,15 @@ interface AutopilotActionBridge {
     ): AutopilotLaunchResult
 
     /**
+     * Phase 6 immediate background sync + eager pre-download trigger hook.
+     */
+    fun triggerSyncAndPreDownload(
+        queueId: String? = null,
+        expedited: Boolean = false,
+        reason: String = "local_action",
+    ) {}
+
+    /**
      * Phase 5 safe hook when only `scheduled_at` changes in Edit Mode (preserving valid local MP4).
      * Phase 6.3 will bind this to cancel/re-register the ExactAlarm PendingIntent.
      */

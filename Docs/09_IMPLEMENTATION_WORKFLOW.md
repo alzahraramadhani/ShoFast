@@ -324,7 +324,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: File sementara berada di sandbox aplikasi sebelum tayang dan dihapus bersih setelah `completed`.
   - **Suggested Commit**: `feat(mediastore): add app-private staging and jit mediastore publisher`
 
-- [ ] **Micro-Step `6.2` — `VideoPreDownloadWorker` (Eager Pre-Download per Device & Verifikasi SHA-256)**
+- [x] **Micro-Step `6.2` — `VideoPreDownloadWorker` (Eager Pre-Download per Device & Verifikasi SHA-256)**
   - **Tujuan & File Target**: Membuat `VideoPreDownloadWorker.kt` (`WorkManager` streaming download MP4 + thumbnail lokal khusus item `target_device_id == currentDeviceId`), verifikasi checksum SHA-256 file terhadap metadata DB, ack `DELETE /api/v1/videos/cache/{task_id}`, dan fallback trigger jika video hilang.
   - **Pre-Flight Collision Risk**: A53 tidak boleh mengunduh antrean milik A54; download terputus harus mendukung `Range` resume atau retry eksponensial tanpa korupsi file setengah jadi.
   - **Verification Gate**: Unit test `VideoPreDownloadWorker` (sukses SHA-256 cocok, korupsi SHA-256 ditolak & retry, filter `target_device_id`) + `./gradlew testDebugUnitTest`.

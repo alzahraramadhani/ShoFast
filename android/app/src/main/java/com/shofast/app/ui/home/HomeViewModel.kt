@@ -146,6 +146,7 @@ class HomeViewModel @Inject constructor(
                 val deviceId = securePrefs.getDeviceId()
                 repository.refreshQueueFromServer(deviceId = deviceId)
                 repository.refreshLogsFromServer(deviceId = deviceId, limit = 50)
+                autopilotActionBridge.triggerSyncAndPreDownload(reason = "home_refresh")
                 transientState.value = transientState.value.copy(
                     isRefreshing = false,
                     offlineNotice = null,

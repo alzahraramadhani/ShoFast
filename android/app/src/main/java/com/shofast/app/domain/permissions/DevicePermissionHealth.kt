@@ -128,9 +128,9 @@ object DevicePermissionEvaluator {
  * Android runtime permission inspector and Settings deep-link Intent builder.
  */
 @Singleton
-class DevicePermissionChecker @Inject constructor() {
+open class DevicePermissionChecker @Inject constructor() {
 
-    fun inspect(context: Context): PermissionHealthReport {
+    open fun inspect(context: Context): PermissionHealthReport {
         val snapshot = PermissionHealthSnapshot(
             accessibilityGranted = isAccessibilityServiceEnabled(context),
             overlayGranted = Settings.canDrawOverlays(context),

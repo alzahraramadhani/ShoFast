@@ -101,6 +101,66 @@ interface QueueDao {
     @Query("SELECT id FROM queue_items WHERE target_device_id = :deviceId")
     suspend fun getQueueIdsForDevice(deviceId: String): List<String>
 
+    @Query(
+        "SELECT * FROM queue_items " +
+            "WHERE target_device_id = :deviceId AND status IN ('scheduled', 'downloading', 'ready') " +
+            "ORDER BY is_immediate DESC, scheduled_at ASC, sequence_number ASC"
+    )
+    suspend fun getDownloadCandidatesForDevice(deviceId: String): List<QueueEntity>
+
+    @Query(
+        "SELECT * FROM queue_items " +
+            "WHERE target_device_id = :deviceId AND status IN ('scheduled', 'ready') " +
+            "ORDER BY is_immediate DESC, scheduled_at ASC, sequence_number ASC"
+    )
+    suspend fun getSchedulableItemsForDevice(deviceId: String): List<QueueEntity>
+
+    @Query(
+        "SELECT * FROM queue_items " +
+            "WHERE target_device_id = :deviceId AND status = 'processing' AND updated_at < :staleBeforeUtc"
+    )
+    suspend fun getStuckProcessingItemsForDevice(
+        deviceId: String,
+        staleBeforeUtc: String,
+    ): List<QueueEntity>
+
+    @Query("UPDATE queue_items SET status = :status, updated_at = :updatedAt WHERE id = :queueId")
+    suspend fun updateLocalStatusOnly(
+        queueId: String,
+        status: String,
+        updatedAt: String,
+    )
+
+    @Query(
+        "UPDATE queue_items SET status = :status, " +
+            "local_file_path = :localFilePath, " +
+            "local_thumbnail_path = COALESCE(:localThumbnailPath, local_thumbnail_path), " +
+            "updated_at = :updatedAt " +
+            "WHERE id = :queueId"
+    )
+    suspend fun updateLocalDownloadState(
+        queueId: String,
+        status: String,
+        localFilePath: String?,
+        localThumbnailPath: String?,
+        updatedAt: String,
+    )
+
+    @Query(
+        "UPDATE queue_items SET scheduled_at = :newScheduledAt, status = :status, " +
+            "retry_count = :retryCount, is_immediate = 0, claim_expires_at = NULL, " +
+            "error_message = :errorMessage, updated_at = :updatedAt " +
+            "WHERE id = :queueId"
+    )
+    suspend fun updateRetryScheduleLocally(
+        queueId: String,
+        newScheduledAt: String,
+        status: String,
+        retryCount: Int,
+        errorMessage: String?,
+        updatedAt: String,
+    )
+
     @Query("DELETE FROM queue_items WHERE id = :queueId")
     suspend fun deleteQueueItem(queueId: String)
 

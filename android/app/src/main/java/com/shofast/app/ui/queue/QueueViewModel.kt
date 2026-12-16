@@ -171,6 +171,7 @@ class QueueViewModel @Inject constructor(
             try {
                 repository.refreshDevicesFromServer()
                 repository.refreshQueueFromServer(deviceId = null)
+                autopilotActionBridge.triggerSyncAndPreDownload(reason = "queue_refresh")
                 controls.update { it.copy(isRefreshing = false, offlineNotice = null) }
             } catch (ex: CancellationException) {
                 throw ex
@@ -231,6 +232,10 @@ class QueueViewModel @Inject constructor(
             controls.update { it.copy(busyItemId = queueId, errorMessage = null) }
             try {
                 val newSlotWib = repository.rescheduleQueueItemRandom(queueId)
+                autopilotActionBridge.triggerSyncAndPreDownload(
+                    queueId = queueId,
+                    reason = "queue_reschedule",
+                )
                 val formatted = RESCHEDULE_TIME_FORMATTER.format(newSlotWib)
                 controls.update {
                     it.copy(
@@ -265,6 +270,10 @@ class QueueViewModel @Inject constructor(
             controls.update { it.copy(busyItemId = queueId, errorMessage = null) }
             try {
                 val updated = repository.retryQueueItem(queueId)
+                autopilotActionBridge.triggerSyncAndPreDownload(
+                    queueId = updated.item.id,
+                    reason = "queue_retry",
+                )
                 controls.update {
                     it.copy(
                         busyItemId = null,

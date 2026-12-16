@@ -13,6 +13,8 @@ import com.shofast.app.data.remote.dto.ShopeeResolveRequestDto
 import com.shofast.app.data.repository.ShoFastRepository
 import com.shofast.app.data.security.LogRedactor
 import com.shofast.app.data.security.SecurePrefsManager
+import com.shofast.app.data.worker.NoOpPreDownloadScheduler
+import com.shofast.app.data.worker.PreDownloadScheduler
 import com.shofast.app.domain.scheduler.LocalRandomRescheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -87,7 +89,21 @@ class BatchViewModel @Inject constructor(
     private val repository: ShoFastRepository,
     private val securePrefs: SecurePrefsManager,
     private val localRescheduler: LocalRandomRescheduler,
+    private val preDownloadScheduler: PreDownloadScheduler,
 ) : ViewModel() {
+
+    constructor(
+        apiClient: ShoFastApiClient,
+        repository: ShoFastRepository,
+        securePrefs: SecurePrefsManager,
+        localRescheduler: LocalRandomRescheduler,
+    ) : this(
+        apiClient = apiClient,
+        repository = repository,
+        securePrefs = securePrefs,
+        localRescheduler = localRescheduler,
+        preDownloadScheduler = NoOpPreDownloadScheduler,
+    )
 
     private val _uiState = MutableStateFlow(
         BatchUiState(
@@ -442,6 +458,7 @@ class BatchViewModel @Inject constructor(
             if (detail.status !in ACTIVE_BATCH_STATUSES) {
                 if (terminalHandled.compareAndSet(false, true)) {
                     runCatching { repository.refreshQueueFromServer() }
+                    preDownloadScheduler.enqueueImmediateSyncAndPreDownload(reason = "batch_completed")
                     applyBatchDetail(detail)
                     sseJob?.cancel()
                     monitorJob?.cancel()

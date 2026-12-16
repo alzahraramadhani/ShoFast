@@ -11,6 +11,8 @@ import com.shofast.app.data.security.SecurePrefsManager
 import com.shofast.app.data.security.ServerTransportMode
 import com.shofast.app.data.security.ServerUrlValidationResult
 import com.shofast.app.data.security.ServerUrlValidator
+import com.shofast.app.data.worker.NoOpPreDownloadScheduler
+import com.shofast.app.data.worker.PreDownloadScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -44,7 +46,21 @@ class ServerPairingViewModel @Inject constructor(
     private val urlValidator: ServerUrlValidator,
     private val apiClient: ShoFastApiClient,
     private val deviceSettingsDao: DeviceSettingsDao,
+    private val preDownloadScheduler: PreDownloadScheduler,
 ) : ViewModel() {
+
+    constructor(
+        securePrefs: SecurePrefsManager,
+        urlValidator: ServerUrlValidator,
+        apiClient: ShoFastApiClient,
+        deviceSettingsDao: DeviceSettingsDao,
+    ) : this(
+        securePrefs = securePrefs,
+        urlValidator = urlValidator,
+        apiClient = apiClient,
+        deviceSettingsDao = deviceSettingsDao,
+        preDownloadScheduler = NoOpPreDownloadScheduler,
+    )
 
     private val _uiState = MutableStateFlow(loadInitialState())
     val uiState: StateFlow<ServerPairingUiState> = _uiState.asStateFlow()
@@ -178,6 +194,8 @@ class ServerPairingViewModel @Inject constructor(
                     shopeeAccountLabel = currentDevice.device.shopeeAccountLabel,
                     strictHttpsOnly = snapshot.strictHttpsOnly,
                 )
+                preDownloadScheduler.ensurePeriodicSyncScheduled()
+                preDownloadScheduler.enqueueImmediateSyncAndPreDownload(reason = "pairing")
 
                 val labelSuffix = if (currentDevice.device.shopeeAccountLabel.isNotBlank()) {
                     " (${currentDevice.device.shopeeAccountLabel})"
