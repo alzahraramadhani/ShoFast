@@ -85,7 +85,7 @@ class AutopilotNotificationHelper @Inject constructor(
             "ShoFast Autopilot Aktif"
         }
         return NotificationCompat.Builder(context, CHANNEL_AUTOPILOT_FGS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_shofast)
             .setContentTitle(title)
             .setContentText(statusText)
             .setOngoing(true)
@@ -101,7 +101,7 @@ class AutopilotNotificationHelper @Inject constructor(
     ): Notification {
         ensureChannelsCreated()
         return NotificationCompat.Builder(context, CHANNEL_AUTOPILOT_FGS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_shofast)
             .setContentTitle("ShoFast Sinkronisasi & Unduhan")
             .setContentText(statusText)
             .setOngoing(true)
@@ -116,7 +116,7 @@ class AutopilotNotificationHelper @Inject constructor(
         ensureChannelsCreated()
         val message = "Video #$sequenceNumber siap — Overlay & Accessibility terhubung di Fase 7"
         val notification = NotificationCompat.Builder(context, CHANNEL_AUTOPILOT_INFO)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_shofast)
             .setContentTitle("Video #$sequenceNumber Siap Diposting")
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
@@ -132,7 +132,7 @@ class AutopilotNotificationHelper @Inject constructor(
         ensureChannelsCreated()
         val message = "Waktunya Posting Video #$sequenceNumber — Buka kunci layar untuk memulai"
         val notification = NotificationCompat.Builder(context, CHANNEL_KEYGUARD_PROMPT)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_shofast)
             .setContentTitle("Waktunya Posting Video #$sequenceNumber")
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
@@ -159,7 +159,7 @@ class AutopilotNotificationHelper @Inject constructor(
     ): Boolean {
         ensureChannelsCreated()
         val notification = NotificationCompat.Builder(context, CHANNEL_AUTOPILOT_ERROR)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_shofast)
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))

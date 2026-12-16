@@ -1,7 +1,9 @@
 package com.shofast.app.data.worker
 
+import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
+import com.shofast.app.R
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
@@ -82,6 +84,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -1384,39 +1387,65 @@ class VideoPreDownloadWorkerTest {
             .build()
     }
 
-    @Test
-    fun videoPreDownloadWorkerProvidesDataSyncForegroundInfoOnApi34() = runBlocking {
-        val worker = buildTestPreDownloadWorker()
+    private fun assertValidPreDownloadForegroundInfo(
+        worker: VideoPreDownloadWorker,
+        expectedServiceType: Int,
+    ) = runBlocking {
         val info = worker.getForegroundInfo()
+        val asyncInfo = worker.getForegroundInfoAsync().get(5, TimeUnit.SECONDS)
 
-        assertEquals(AutopilotNotificationHelper.NOTIFICATION_ID_PRE_DOWNLOAD_FGS, info.notificationId)
-        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, info.foregroundServiceType)
-        assertNotNull(info.notification)
-        assertEquals(AutopilotNotificationHelper.CHANNEL_AUTOPILOT_FGS, info.notification.channelId)
+        listOf(info, asyncInfo).forEach { fg ->
+            assertEquals(AutopilotNotificationHelper.NOTIFICATION_ID_PRE_DOWNLOAD_FGS, fg.notificationId)
+            assertEquals(expectedServiceType, fg.foregroundServiceType)
+            assertNotNull(fg.notification)
+            assertEquals(AutopilotNotificationHelper.CHANNEL_AUTOPILOT_FGS, fg.notification.channelId)
+            assertEquals(
+                "Notification smallIcon must be a monochrome vector drawable, not adaptive ic_launcher",
+                R.drawable.ic_notification_shofast,
+                fg.notification.smallIcon.resId,
+            )
+        }
+
+        val notifManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        assertNotNull(
+            "CHANNEL_AUTOPILOT_FGS must be created before returning ForegroundInfo on cold start",
+            notifManager.getNotificationChannel(AutopilotNotificationHelper.CHANNEL_AUTOPILOT_FGS),
+        )
+    }
+
+    @Test
+    fun videoPreDownloadWorkerProvidesDataSyncForegroundInfoOnApi34() {
+        assertValidPreDownloadForegroundInfo(
+            worker = buildTestPreDownloadWorker(),
+            expectedServiceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        )
     }
 
     @Test
     @Config(sdk = [30])
-    fun videoPreDownloadWorkerProvidesDataSyncForegroundInfoOnApi30ForExpeditedWork() = runBlocking {
-        val worker = buildTestPreDownloadWorker()
-        val info = worker.getForegroundInfo()
-
-        assertEquals(AutopilotNotificationHelper.NOTIFICATION_ID_PRE_DOWNLOAD_FGS, info.notificationId)
-        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, info.foregroundServiceType)
-        assertNotNull(info.notification)
-        assertEquals(AutopilotNotificationHelper.CHANNEL_AUTOPILOT_FGS, info.notification.channelId)
+    fun videoPreDownloadWorkerProvidesDataSyncForegroundInfoOnApi30ForExpeditedWork() {
+        assertValidPreDownloadForegroundInfo(
+            worker = buildTestPreDownloadWorker(),
+            expectedServiceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        )
     }
 
     @Test
     @Config(sdk = [28])
-    fun videoPreDownloadWorkerProvidesForegroundInfoOnApi28WithoutServiceTypeCrash() = runBlocking {
-        val worker = buildTestPreDownloadWorker()
-        val info = worker.getForegroundInfo()
+    fun videoPreDownloadWorkerProvidesForegroundInfoOnApi28WithoutServiceTypeCrash() {
+        assertValidPreDownloadForegroundInfo(
+            worker = buildTestPreDownloadWorker(),
+            expectedServiceType = 0,
+        )
+    }
 
-        assertEquals(AutopilotNotificationHelper.NOTIFICATION_ID_PRE_DOWNLOAD_FGS, info.notificationId)
-        assertEquals(0, info.foregroundServiceType)
-        assertNotNull(info.notification)
-        assertEquals(AutopilotNotificationHelper.CHANNEL_AUTOPILOT_FGS, info.notification.channelId)
+    @Test
+    @Config(sdk = [26])
+    fun videoPreDownloadWorkerProvidesForegroundInfoOnMinSdkApi26WithChannelAndVectorIcon() {
+        assertValidPreDownloadForegroundInfo(
+            worker = buildTestPreDownloadWorker(),
+            expectedServiceType = 0,
+        )
     }
 
     @Test
@@ -1608,5 +1637,121 @@ class VideoPreDownloadWorkerTest {
         } finally {
             releaseServer.countDown()
         }
+    }
+
+    @Test
+    fun okHttpMediaDownloadClientCancelsCleanRetryCooperativelyAfterHttp416() = runBlocking {
+        val requestCount = AtomicInteger(0)
+        val retryRequestArrived = CountDownLatch(1)
+        val releaseRetryServer = CountDownLatch(1)
+        try {
+            LoopbackTestHttpServer { req ->
+                val attempt = requestCount.incrementAndGet()
+                if (attempt == 1 && req.headers["range"] != null) {
+                    LoopbackHttpResponse(statusCode = 416, reason = "Range Not Satisfiable")
+                } else {
+                    retryRequestArrived.countDown()
+                    releaseRetryServer.await(15, TimeUnit.SECONDS)
+                    LoopbackHttpResponse(
+                        statusCode = 200,
+                        headers = mapOf("Content-Type" to "video/mp4"),
+                        body = "LATE_CLEAN_RETRY".toByteArray(),
+                    )
+                }
+            }.use { server ->
+                prefs.savePairingConfig(
+                    serverBaseUrl = server.baseUrl,
+                    deviceToken = deviceToken,
+                    deviceId = deviceA53,
+                    deviceName = "Samsung A53",
+                    shopeeAccountLabel = "Akun 1",
+                )
+                val partFile = mediaStoreHelper.resolveStagingPartFile("q-cancel-416")
+                partFile.writeBytes("STALE_OVERSIZED_PART".toByteArray())
+
+                val downloadClient = OkHttpMediaDownloadClient(prefs)
+                val sawCancellation = AtomicBoolean(false)
+                val job = async(Dispatchers.Default) {
+                    try {
+                        downloadClient.downloadFileResumable(
+                            url = "${server.baseUrl}/api/v1/videos/download/task_cancel_416a",
+                            targetPartFile = partFile,
+                            allowRangeResume = true,
+                        )
+                    } catch (ex: CancellationException) {
+                        sawCancellation.set(true)
+                        throw ex
+                    }
+                }
+
+                assertTrue(
+                    "Second clean-retry request after 416 should reach server",
+                    retryRequestArrived.await(5, TimeUnit.SECONDS),
+                )
+                job.cancel()
+                withTimeout(3_000L) {
+                    runCatching { job.await() }
+                }
+
+                assertEquals(2, requestCount.get())
+                assertTrue("Cancellation during post-416 clean retry must throw CancellationException", sawCancellation.get())
+                assertTrue("Retry server must still be waiting when client cancelled", releaseRetryServer.count == 1L)
+            }
+        } finally {
+            releaseRetryServer.countDown()
+        }
+    }
+
+    @Test
+    fun coordinatorPropagatesCancellationDuringAlarmReconciliation() = runBlocking {
+        prefs.savePairingConfig(
+            serverBaseUrl = "http://127.0.0.1:8000",
+            deviceToken = deviceToken,
+            deviceId = deviceA53,
+            deviceName = "Samsung A53",
+            shopeeAccountLabel = "Akun 1",
+        )
+        val offlineApi = buildApiClient { respond("{}", HttpStatusCode.ServiceUnavailable) }
+        val noopDownloader = object : MediaDownloadClient {
+            override suspend fun downloadFileResumable(url: String, targetPartFile: File, allowRangeResume: Boolean) =
+                MediaDownloadOutcome.TransientFailure(503, "Offline")
+        }
+        val enteredReconciler = CountDownLatch(1)
+        val blockingReconciler = object : QueueAlarmReconciler {
+            override suspend fun reconcileAlarmsForCurrentDevice(reason: String) {
+                enteredReconciler.countDown()
+                delay(15_000L)
+            }
+        }
+        val coordinator = VideoPreDownloadCoordinator(
+            repository = buildRepository(offlineApi),
+            apiClient = offlineApi,
+            queueDao = db.queueDao(),
+            securePrefs = prefs,
+            mediaStoreHelper = mediaStoreHelper,
+            downloadClient = noopDownloader,
+            alarmReconciler = blockingReconciler,
+        )
+
+        val sawCancellation = AtomicBoolean(false)
+        val job = async(Dispatchers.Default) {
+            try {
+                coordinator.runSyncAndPreDownload(triggerReason = "cancel_reconcile_test")
+            } catch (ex: CancellationException) {
+                sawCancellation.set(true)
+                throw ex
+            }
+        }
+
+        assertTrue(enteredReconciler.await(5, TimeUnit.SECONDS))
+        job.cancel()
+        withTimeout(3_000L) {
+            runCatching { job.await() }
+        }
+
+        assertTrue(
+            "Coordinator must not swallow CancellationException inside alarm reconciliation",
+            sawCancellation.get(),
+        )
     }
 }

@@ -102,7 +102,9 @@ class OkHttpMediaDownloadClient internal constructor(
             firstAttempt.statusCode == HTTP_RANGE_NOT_SATISFIABLE &&
             initialOffset > 0L
         ) {
+            currentCoroutineContext().ensureActive()
             runCatching { targetPartFile.delete() }
+            currentCoroutineContext().ensureActive()
             return@withContext executeDownloadRequest(
                 url = parsedUrl.toString(),
                 targetPartFile = targetPartFile,
@@ -238,7 +240,8 @@ class OkHttpMediaDownloadClient internal constructor(
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val read = input.read(buffer)
-                    if (read <= 0) break
+                    if (read < 0) break
+                    if (read == 0) continue
                     currentCoroutineContext().ensureActive()
                     output.write(buffer, 0, read)
                 }

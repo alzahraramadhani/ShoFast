@@ -84,8 +84,8 @@ class VideoPreDownloadCoordinator @Inject constructor(
         // 2. Pull device list, device settings, and queue delta from FastAPI when online
         if (!authFailed) {
             try {
-                runCatching { repository.refreshDevicesFromServer() }
-                runCatching { repository.refreshCurrentDeviceAndSettings() }
+                runCatchingCancellable { repository.refreshDevicesFromServer() }
+                runCatchingCancellable { repository.refreshCurrentDeviceAndSettings() }
                 repository.refreshQueueFromServer(deviceId = null)
             } catch (ex: CancellationException) {
                 throw ex
@@ -101,7 +101,7 @@ class VideoPreDownloadCoordinator @Inject constructor(
         }
 
         if (authFailed) {
-            runCatching { alarmReconciler.reconcileAlarmsForCurrentDevice("predownload_auth_error") }
+            runCatchingCancellable { alarmReconciler.reconcileAlarmsForCurrentDevice("predownload_auth_error") }
             return PreDownloadRunOutcome.Completed(
                 PreDownloadRunSummary(authFailed = true),
             )
@@ -167,7 +167,7 @@ class VideoPreDownloadCoordinator @Inject constructor(
 
         // 3b. Sweep orphaned staging MP4/thumbnail files for remotely deleted/completed/cancelled items
         if (!syncOffline && !authFailed) {
-            runCatching {
+            runCatchingCancellable {
                 val retainIds = queueDao.getStagingRetainedQueueIdsForDevice(currentDeviceId).toMutableSet()
                 AutopilotForegroundService.currentActiveQueueId()?.let { retainIds.add(it) }
                 mediaStoreHelper.sweepOrphanedStagingFiles(retainQueueIds = retainIds)
@@ -175,7 +175,7 @@ class VideoPreDownloadCoordinator @Inject constructor(
         }
 
         // 4. Reconcile ExactAlarms for all ready/scheduled items of this device
-        runCatching {
+        runCatchingCancellable {
             alarmReconciler.reconcileAlarmsForCurrentDevice(reason = "predownload_$triggerReason")
         }
 
@@ -209,7 +209,7 @@ class VideoPreDownloadCoordinator @Inject constructor(
                         updatedAt = nowIso,
                     )
                 }
-                runCatching {
+                runCatchingCancellable {
                     repository.recordLocalLogOfflineFirst(
                         stepName = STEP_PRE_DOWNLOAD_RETRY_EXHAUSTED,
                         status = "warning",
@@ -279,7 +279,7 @@ class VideoPreDownloadCoordinator @Inject constructor(
                                 effectiveItem = refreshedAfterLazyRefetch
                             } else {
                                 runCatching { partFile.delete() }
-                                runCatching {
+                                runCatchingCancellable {
                                     repository.recordLocalLogOfflineFirst(
                                         stepName = STEP_PRE_DOWNLOAD_SHA256_MISMATCH,
                                         status = "warning",
@@ -449,7 +449,7 @@ class VideoPreDownloadCoordinator @Inject constructor(
                 }
             } else if (ex.statusCode == 429 || ex.statusCode >= 500) {
                 // Keep local 'ready' intact and queue offline sync mutation ONLY for transient 429/5xx
-                runCatching {
+                runCatchingCancellable {
                     repository.updateQueueStatusOfflineFirst(
                         queueId = item.id,
                         newStatus = "ready",
@@ -460,7 +460,7 @@ class VideoPreDownloadCoordinator @Inject constructor(
             // Permanent 4xx (400/401/403/404/422) must NOT poison PendingSyncEntity; next sync reconciles state.
         } catch (_: Exception) {
             // Server momentarily unreachable right after download -> persist offline-first mutation
-            runCatching {
+            runCatchingCancellable {
                 repository.updateQueueStatusOfflineFirst(
                     queueId = item.id,
                     newStatus = "ready",
@@ -541,6 +541,16 @@ class VideoPreDownloadCoordinator @Inject constructor(
             ?.takeIf { TASK_ID_REGEX.matches(it) }
             ?: return null
         return "${serverBaseUrl.trimEnd('/')}/api/v1/thumbnails/$taskId"
+    }
+
+    private inline fun runCatchingCancellable(block: () -> Unit) {
+        try {
+            block()
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (_: Exception) {
+            // Best-effort non-fatal side-effect
+        }
     }
 
     private sealed interface SingleItemOutcome {
