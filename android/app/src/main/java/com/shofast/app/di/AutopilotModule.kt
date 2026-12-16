@@ -1,13 +1,15 @@
 package com.shofast.app.di
 
 import com.shofast.app.data.worker.MediaDownloadClient
-import com.shofast.app.data.worker.NoOpQueueAlarmReconciler
 import com.shofast.app.data.worker.OkHttpMediaDownloadClient
 import com.shofast.app.data.worker.PreDownloadScheduler
 import com.shofast.app.data.worker.QueueAlarmReconciler
 import com.shofast.app.data.worker.WorkManagerPreDownloadScheduler
 import com.shofast.app.domain.autopilot.AutopilotActionBridge
+import com.shofast.app.domain.autopilot.AutopilotExecutionHandler
+import com.shofast.app.domain.autopilot.ExactAlarmScheduler
 import com.shofast.app.domain.autopilot.Phase6AutopilotActionBridge
+import com.shofast.app.domain.autopilot.Phase6StubAutopilotExecutionHandler
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -39,6 +41,12 @@ abstract class AutopilotModule {
     @Binds
     @Singleton
     abstract fun bindQueueAlarmReconciler(
-        impl: NoOpQueueAlarmReconciler,
+        impl: ExactAlarmScheduler,
     ): QueueAlarmReconciler
+
+    @Binds
+    @Singleton
+    abstract fun bindAutopilotExecutionHandler(
+        impl: Phase6StubAutopilotExecutionHandler,
+    ): AutopilotExecutionHandler
 }

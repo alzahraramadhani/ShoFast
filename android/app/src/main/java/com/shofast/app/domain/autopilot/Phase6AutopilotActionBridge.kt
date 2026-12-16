@@ -7,22 +7,43 @@ import com.shofast.app.data.security.SecurePrefsManager
 import com.shofast.app.data.worker.PreDownloadScheduler
 import com.shofast.app.domain.permissions.DevicePermissionChecker
 import com.shofast.app.domain.permissions.ShoFastPermissionType
-import java.io.File
+import com.shofast.app.service.AutopilotForegroundService
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Phase 6 bridge wiring UI manual triggers, immediate posts, and cleanup hooks to
- * [PreDownloadScheduler] and [MediaStoreHelper] while preserving Phase 5 permission
- * parity (`ACCESSIBILITY + OVERLAY`) and device isolation.
+ * Phase 6 bridge wiring UI manual triggers, immediate posts, alarm cancellation, and
+ * staging/MediaStore cleanup hooks to [PreDownloadScheduler], [MediaStoreHelper],
+ * [ExactAlarmScheduler], and [AutopilotForegroundService] while preserving Phase 5
+ * permission parity (`ACCESSIBILITY + OVERLAY`) and device isolation.
  */
 @Singleton
-class Phase6AutopilotActionBridge @Inject constructor(
+class Phase6AutopilotActionBridge internal constructor(
     private val permissionChecker: DevicePermissionChecker,
     private val securePrefs: SecurePrefsManager,
     private val preDownloadScheduler: PreDownloadScheduler,
     private val mediaStoreHelper: MediaStoreHelper,
+    private val alarmCanceler: (String) -> Unit = {},
+    private val serviceStarter: (Context, String, String) -> Unit = { _, _, _ -> },
 ) : AutopilotActionBridge {
+
+    @Inject
+    constructor(
+        permissionChecker: DevicePermissionChecker,
+        securePrefs: SecurePrefsManager,
+        preDownloadScheduler: PreDownloadScheduler,
+        mediaStoreHelper: MediaStoreHelper,
+        exactAlarmScheduler: ExactAlarmScheduler,
+    ) : this(
+        permissionChecker = permissionChecker,
+        securePrefs = securePrefs,
+        preDownloadScheduler = preDownloadScheduler,
+        mediaStoreHelper = mediaStoreHelper,
+        alarmCanceler = { queueId -> exactAlarmScheduler.cancelAlarm(queueId) },
+        serviceStarter = { ctx, qId, source ->
+            AutopilotForegroundService.startForQueueItem(ctx, qId, source)
+        },
+    )
 
     override fun requestManualExecution(
         context: Context,
@@ -65,9 +86,12 @@ class Phase6AutopilotActionBridge @Inject constructor(
             )
         }
 
+        runCatching {
+            serviceStarter(context, item.id, "manual")
+        }
+
         return AutopilotLaunchResult.ReadyStub(
-            message = "Izin & file lokal Video #${item.sequenceNumber} siap. " +
-                "Overlay hitung mundur 10 detik & Autopilot Shopee Video akan terhubung di Fase 7.",
+            message = "Video #${item.sequenceNumber} siap — Overlay & Accessibility terhubung di Fase 7.",
         )
     }
 
@@ -92,8 +116,8 @@ class Phase6AutopilotActionBridge @Inject constructor(
         val check = requestManualExecution(context, item, fileExistsChecker)
         return when (check) {
             is AutopilotLaunchResult.ReadyStub -> AutopilotLaunchResult.ReadyStub(
-                message = "Video #${item.sequenceNumber} disimpan (Posting Langsung). " +
-                    "Eksekusi Overlay 10 detik & Accessibility akan terhubung di Fase 7.",
+                message = "Video #${item.sequenceNumber} disimpan (Posting Langsung) dan siap — " +
+                    "Overlay & Accessibility terhubung di Fase 7.",
             )
 
             is AutopilotLaunchResult.PendingLocalMedia -> AutopilotLaunchResult.PendingLocalMedia(
@@ -125,12 +149,20 @@ class Phase6AutopilotActionBridge @Inject constructor(
         )
     }
 
+    override fun cancelScheduledAlarm(
+        context: Context,
+        queueId: String,
+    ) {
+        alarmCanceler(queueId)
+    }
+
     override fun cancelAlarmAndCleanupLocalFiles(
         context: Context,
         queueId: String,
         localFilePath: String?,
         localThumbnailPath: String?,
     ) {
+        cancelScheduledAlarm(context, queueId)
         mediaStoreHelper.deletePublishedAndStagingFiles(
             queueId = queueId,
             localFilePath = localFilePath,

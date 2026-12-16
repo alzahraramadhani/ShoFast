@@ -331,7 +331,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: Validasi integritas SHA-256 mencegah file korup/terpotong masuk ke Shopee; header `Bearer` dipakai pada unduhan.
   - **Suggested Commit**: `feat(android): add eager pre-download worker with sha256 verification`
 
-- [ ] **Micro-Step `6.3` — `ExactAlarmScheduler`, Boot/Package Receivers & Android 14 ForegroundService**
+- [x] **Micro-Step `6.3` — `ExactAlarmScheduler`, Boot/Package Receivers & Android 14 ForegroundService**
   - **Tujuan & File Target**: Membuat `ExactAlarmScheduler.kt`, `ExactAlarmReceiver.kt`, `BootCompletedReceiver.kt` (menangani `BOOT_COMPLETED`, `MY_PACKAGE_REPLACED`, `SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED`), dan `AutopilotForegroundService.kt` (`FOREGROUND_SERVICE_SPECIAL_USE` + `<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" .../>`).
   - **Pre-Flight Collision Risk**: Android 14 akan melemparkan `SecurityException`/`InvalidForegroundServiceTypeException` jika FGS `specialUse` tidak punya tag `<property>` di Manifest atau izin `SCHEDULE_EXACT_ALARM` belum diberikan.
   - **Verification Gate**: Unit test penjadwalan ulang seluruh alarm `ready`/`scheduled` dari Room DB pasca reboot + `./gradlew lintDebug assembleDebug`.
