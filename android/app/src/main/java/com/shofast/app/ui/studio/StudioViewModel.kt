@@ -699,6 +699,17 @@ class StudioViewModel @Inject constructor(
                             context = context,
                             queueId = queueId,
                         )
+                        val updatedInstant = CanonicalTimestamp.parseInstantOrNull(updated.item.scheduledAt)
+                        val currentDeviceId = securePrefs.getDeviceId()
+                        if (updatedInstant != null &&
+                            !currentDeviceId.isNullOrBlank() &&
+                            updated.item.targetDeviceId == currentDeviceId
+                        ) {
+                            autopilotActionBridge.scheduleExactAlarm(
+                                queueId = updated.item.id,
+                                triggerAtMillis = updatedInstant.toEpochMilli(),
+                            )
+                        }
                     }
                     autopilotActionBridge.triggerSyncAndPreDownload(
                         queueId = if (mediaInvalidated) updated.item.id else null,

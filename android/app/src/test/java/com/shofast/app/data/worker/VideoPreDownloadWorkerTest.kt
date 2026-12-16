@@ -3,6 +3,16 @@ package com.shofast.app.data.worker
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
+import androidx.work.ListenableWorker
+import androidx.work.NetworkType
+import androidx.work.WorkManager
+import androidx.work.WorkerFactory
+import androidx.work.WorkerParameters
+import androidx.work.testing.SynchronousExecutor
+import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.testing.WorkManagerTestInitHelper
+import androidx.work.workDataOf
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
@@ -39,6 +49,8 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -786,5 +798,541 @@ class VideoPreDownloadWorkerTest {
         assertEquals(1, scheduler.triggers.size)
         assertEquals("q-manual-1", scheduler.triggers.first().queueId)
         assertTrue(scheduler.triggers.first().expedited)
+    }
+
+    @Test
+    fun recoversFromLazyRefetchSha256RotationWithoutDiscardingDownload() = runBlocking {
+        val oldSha = sha256("OLD_EXPIRED_FFMPEG_BYTES".toByteArray())
+        val refetchedBytes = "NEW_LAZY_REFETCHED_FFMPEG_MP4_BYTES".toByteArray()
+        val newSha = sha256(refetchedBytes)
+
+        LoopbackTestHttpServer { req ->
+            when (req.path) {
+                "/api/v1/videos/download/task_lazy_00000001" -> LoopbackHttpResponse(
+                    statusCode = 200,
+                    headers = mapOf("Content-Type" to "video/mp4"),
+                    body = refetchedBytes,
+                )
+
+                else -> LoopbackHttpResponse(statusCode = 404, reason = "Not Found")
+            }
+        }.use { mediaServer ->
+            prefs.savePairingConfig(
+                serverBaseUrl = mediaServer.baseUrl,
+                deviceToken = deviceToken,
+                deviceId = deviceA53,
+                deviceName = "Samsung A53",
+                shopeeAccountLabel = "Akun 1",
+            )
+
+            db.queueDao().upsertQueueItem(
+                sampleQueueEntity(
+                    id = "q-lazy-1",
+                    sequenceNumber = 21L,
+                    targetDeviceId = deviceA53,
+                    backendTaskId = "task_lazy_00000001",
+                    fileHashSha256 = oldSha,
+                ),
+            )
+
+            val patchedVersions = CopyOnWriteArrayList<Int>()
+            val apiClient = buildApiClient { req ->
+                when {
+                    req.url.encodedPath == "/api/v1/queue/q-lazy-1" && req.method == HttpMethod.Get -> respond(
+                        content = """
+                            {
+                              "id": "q-lazy-1",
+                              "sequence_number": 21,
+                              "owner_id": "owner-1",
+                              "target_device_id": "$deviceA53",
+                              "tiktok_url": "https://www.tiktok.com/@creator/video/74000000000021",
+                              "video_title": "Video Test #21",
+                              "video_duration_sec": 12,
+                              "video_size_bytes": ${refetchedBytes.size},
+                              "backend_task_id": "task_lazy_00000001",
+                              "file_hash_sha256": "$newSha",
+                              "caption_text": "",
+                              "hashtags": [],
+                              "is_immediate": false,
+                              "scheduled_at": "2026-12-20T03:00:00Z",
+                              "status": "scheduled",
+                              "retry_count": 0,
+                              "version": 2,
+                              "products": [],
+                              "created_at": "2026-12-16T01:00:00Z",
+                              "updated_at": "2026-12-16T01:05:00Z"
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+
+                    req.url.encodedPath == "/api/v1/queue/q-lazy-1/status" && req.method == HttpMethod.Patch -> {
+                        val bodyText = (req.body as TextContent).text
+                        val ver = json.parseToJsonElement(bodyText).jsonObject["expected_version"]!!.jsonPrimitive.content.toInt()
+                        patchedVersions.add(ver)
+                        respond(
+                            content = """
+                                {
+                                  "id": "q-lazy-1",
+                                  "sequence_number": 21,
+                                  "owner_id": "owner-1",
+                                  "target_device_id": "$deviceA53",
+                                  "tiktok_url": "https://www.tiktok.com/@creator/video/74000000000021",
+                                  "video_title": "Video Test #21",
+                                  "video_duration_sec": 12,
+                                  "video_size_bytes": ${refetchedBytes.size},
+                                  "backend_task_id": "task_lazy_00000001",
+                                  "file_hash_sha256": "$newSha",
+                                  "caption_text": "",
+                                  "hashtags": [],
+                                  "is_immediate": false,
+                                  "scheduled_at": "2026-12-20T03:00:00Z",
+                                  "status": "ready",
+                                  "retry_count": 0,
+                                  "version": 3,
+                                  "products": [],
+                                  "created_at": "2026-12-16T01:00:00Z",
+                                  "updated_at": "2026-12-16T01:06:00Z"
+                                }
+                            """.trimIndent(),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+
+                    req.url.encodedPath.contains("/videos/cache/") -> respond("", HttpStatusCode.NoContent)
+                    else -> respond("{}", HttpStatusCode.InternalServerError)
+                }
+            }
+
+            val coordinator = VideoPreDownloadCoordinator(
+                repository = buildRepository(apiClient),
+                apiClient = apiClient,
+                queueDao = db.queueDao(),
+                securePrefs = prefs,
+                mediaStoreHelper = mediaStoreHelper,
+                downloadClient = OkHttpMediaDownloadClient(prefs),
+                alarmReconciler = RecordingAlarmReconciler(),
+            )
+
+            val outcome = coordinator.runSyncAndPreDownload()
+            assertTrue("Lazy re-fetch hash rotation should succeed immediately, got $outcome", outcome is PreDownloadRunOutcome.Completed)
+            assertEquals(1, (outcome as PreDownloadRunOutcome.Completed).summary.downloadedCount)
+            assertEquals(listOf(2), patchedVersions)
+
+            val saved = db.queueDao().getQueueWithProducts("q-lazy-1")!!.item
+            assertEquals("ready", saved.status)
+            assertEquals(newSha, saved.fileHashSha256)
+            assertEquals(3, saved.version)
+            assertArrayEquals(refetchedBytes, File(saved.localFilePath!!).readBytes())
+
+            // Zero false SHA-256 mismatch warning logs recorded
+            val logs = db.logDao().observeRecentLogs(10).first()
+            assertFalse(logs.any { it.stepName == VideoPreDownloadCoordinator.STEP_PRE_DOWNLOAD_SHA256_MISMATCH })
+        }
+    }
+
+    @Test
+    fun abortsCleanlyWithoutOrphanWhenItemDeletedOrEditedMidDownload() = runBlocking {
+        val videoBytes = "MID_DOWNLOAD_CONCURRENT_EDIT".toByteArray()
+        val videoSha = sha256(videoBytes)
+
+        prefs.savePairingConfig(
+            serverBaseUrl = "http://192.168.1.30:8000",
+            deviceToken = deviceToken,
+            deviceId = deviceA53,
+            deviceName = "Samsung A53",
+            shopeeAccountLabel = "Akun 1",
+        )
+
+        db.queueDao().upsertQueueItems(
+            listOf(
+                sampleQueueEntity("q-del-mid", 30L, deviceA53, "task_del_00000001", videoSha),
+                sampleQueueEntity("q-edit-mid", 31L, deviceA53, "task_edit_00000001", videoSha),
+            ),
+        )
+
+        var patchCalls = 0
+        val apiClient = buildApiClient { req ->
+            if (req.url.encodedPath.endsWith("/status")) patchCalls++
+            respond("{}", HttpStatusCode.InternalServerError)
+        }
+
+        // Custom download client that simulates concurrent delete/edit right while bytes are streaming
+        val mutatingDownloadClient = object : MediaDownloadClient {
+            override suspend fun downloadFileResumable(
+                url: String,
+                targetPartFile: File,
+                allowRangeResume: Boolean,
+            ): MediaDownloadOutcome {
+                targetPartFile.parentFile?.mkdirs()
+                targetPartFile.writeBytes(videoBytes)
+                if (url.contains("task_del_00000001")) {
+                    db.queueDao().deleteQueueItem("q-del-mid")
+                } else if (url.contains("task_edit_00000001")) {
+                    val edited = db.queueDao().getQueueWithProducts("q-edit-mid")!!.item.copy(
+                        backendTaskId = "task_edit_NEW_0002",
+                        status = "scheduled",
+                    )
+                    db.queueDao().upsertQueueItem(edited)
+                }
+                return MediaDownloadOutcome.Success(videoBytes.size.toLong(), "video/mp4", 0L)
+            }
+        }
+
+        val coordinator = VideoPreDownloadCoordinator(
+            repository = buildRepository(apiClient),
+            apiClient = apiClient,
+            queueDao = db.queueDao(),
+            securePrefs = prefs,
+            mediaStoreHelper = mediaStoreHelper,
+            downloadClient = mutatingDownloadClient,
+            alarmReconciler = RecordingAlarmReconciler(),
+        )
+
+        val outcome = coordinator.runSyncAndPreDownload()
+        assertTrue(outcome is PreDownloadRunOutcome.Completed)
+        assertEquals(0, (outcome as PreDownloadRunOutcome.Completed).summary.downloadedCount)
+        assertEquals(0, patchCalls)
+        assertFalse(mediaStoreHelper.resolveStagingVideoFile("q-del-mid").exists())
+        assertFalse(mediaStoreHelper.resolveStagingPartFile("q-del-mid").exists())
+        assertFalse(mediaStoreHelper.resolveStagingVideoFile("q-edit-mid").exists())
+        assertFalse(mediaStoreHelper.resolveStagingPartFile("q-edit-mid").exists())
+        assertEquals("scheduled", db.queueDao().getQueueWithProducts("q-edit-mid")!!.item.status)
+        assertTrue(db.pendingSyncDao().getPendingBatch(10).isEmpty())
+    }
+
+    @Test
+    fun permanent404StatusPatchDoesNotPoisonPendingSyncQueue() = runBlocking {
+        val videoBytes = "VALID_BYTES_FOR_404_PATCH".toByteArray()
+        val videoSha = sha256(videoBytes)
+
+        prefs.savePairingConfig(
+            serverBaseUrl = "http://192.168.1.31:8000",
+            deviceToken = deviceToken,
+            deviceId = deviceA53,
+            deviceName = "Samsung A53",
+            shopeeAccountLabel = "Akun 1",
+        )
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity("q-404-patch", 32L, deviceA53, "task_404_00000001", videoSha),
+        )
+
+        val apiClient = buildApiClient { req ->
+            when {
+                req.url.encodedPath == "/api/v1/queue/q-404-patch/status" -> respond(
+                    content = """{"error":{"code":"NOT_FOUND","message":"Queue item not found"}}""",
+                    status = HttpStatusCode.NotFound,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                else -> respond("{}", HttpStatusCode.InternalServerError)
+            }
+        }
+        val fakeDownloader = object : MediaDownloadClient {
+            override suspend fun downloadFileResumable(url: String, targetPartFile: File, allowRangeResume: Boolean): MediaDownloadOutcome {
+                targetPartFile.parentFile?.mkdirs()
+                targetPartFile.writeBytes(videoBytes)
+                return MediaDownloadOutcome.Success(videoBytes.size.toLong(), "video/mp4", 0L)
+            }
+        }
+
+        val coordinator = VideoPreDownloadCoordinator(
+            repository = buildRepository(apiClient),
+            apiClient = apiClient,
+            queueDao = db.queueDao(),
+            securePrefs = prefs,
+            mediaStoreHelper = mediaStoreHelper,
+            downloadClient = fakeDownloader,
+            alarmReconciler = RecordingAlarmReconciler(),
+        )
+
+        coordinator.runSyncAndPreDownload()
+        assertTrue(
+            "Permanent 404 on PATCH /status must NOT enqueue PendingSyncEntity",
+            db.pendingSyncDao().getPendingBatch(10).isEmpty(),
+        )
+    }
+
+    @Test
+    fun mediaDownloadClientRecoversFromHttp416AndRejectsCrossOriginUrl() = runBlocking {
+        val fullBytes = "RECOVERED_AFTER_416_BYTES".toByteArray()
+        var rangeRequests = 0
+        var fullRequests = 0
+
+        LoopbackTestHttpServer { req ->
+            val range = req.headers["range"]
+            if (range != null) {
+                rangeRequests++
+                LoopbackHttpResponse(
+                    statusCode = 416,
+                    reason = "Range Not Satisfiable",
+                    headers = mapOf("Content-Range" to "bytes */${fullBytes.size}"),
+                )
+            } else {
+                fullRequests++
+                LoopbackHttpResponse(
+                    statusCode = 200,
+                    headers = mapOf("Content-Type" to "video/mp4"),
+                    body = fullBytes,
+                )
+            }
+        }.use { server ->
+            prefs.savePairingConfig(
+                serverBaseUrl = server.baseUrl,
+                deviceToken = deviceToken,
+                deviceId = deviceA53,
+                deviceName = "Samsung A53",
+                shopeeAccountLabel = "Akun 1",
+            )
+            val client = OkHttpMediaDownloadClient(prefs)
+
+            // 1. Oversized stale .part triggers 416 -> client wipes .part and restarts clean from 0
+            val partFile = mediaStoreHelper.resolveStagingPartFile("q-416-test").apply {
+                writeBytes(ByteArray(fullBytes.size + 500) { 0x55 })
+            }
+            val result = client.downloadFileResumable(
+                url = "${server.baseUrl}/api/v1/videos/download/task_416_00000001",
+                targetPartFile = partFile,
+                allowRangeResume = true,
+            )
+            assertTrue("Expected 416 recovery success, got $result", result is MediaDownloadOutcome.Success)
+            assertEquals(1, rangeRequests)
+            assertEquals(1, fullRequests)
+            assertArrayEquals(fullBytes, partFile.readBytes())
+
+            // 2. Cross-origin URL must be rejected before sending any request / Bearer token
+            val evilResult = client.downloadFileResumable(
+                url = "https://evil.example.com/api/v1/videos/download/task_416_00000001",
+                targetPartFile = partFile,
+                allowRangeResume = false,
+            )
+            assertTrue(evilResult is MediaDownloadOutcome.TransientFailure)
+        }
+    }
+
+    @Test
+    fun postSyncSweepRemovesOrphanedStagingFilesForRemotelyDeletedItems() = runBlocking {
+        prefs.savePairingConfig(
+            serverBaseUrl = "http://192.168.1.32:8000",
+            deviceToken = deviceToken,
+            deviceId = deviceA53,
+            deviceName = "Samsung A53",
+            shopeeAccountLabel = "Akun 1",
+        )
+
+        // Orphan staging MP4 whose queue item no longer exists on server
+        val orphanFile = mediaStoreHelper.resolveStagingVideoFile("q-remote-deleted").apply {
+            writeBytes("ORPHAN_STAGING_MP4".toByteArray())
+        }
+        val apiClient = buildApiClient { req ->
+            when {
+                req.url.encodedPath == "/api/v1/devices" -> respond(
+                    content = """{"items":[]}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                req.url.encodedPath == "/api/v1/queue" -> respond(
+                    content = """{"items":[],"total":0,"counts_by_tab":{"scheduled":0,"processing":0,"completed":0,"failed":0},"server_time":"2026-12-16T08:00:00Z"}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                else -> respond("{}", HttpStatusCode.OK)
+            }
+        }
+
+        val coordinator = VideoPreDownloadCoordinator(
+            repository = buildRepository(apiClient),
+            apiClient = apiClient,
+            queueDao = db.queueDao(),
+            securePrefs = prefs,
+            mediaStoreHelper = mediaStoreHelper,
+            downloadClient = OkHttpMediaDownloadClient(prefs),
+            alarmReconciler = RecordingAlarmReconciler(),
+        )
+
+        val outcome = coordinator.runSyncAndPreDownload()
+        assertTrue(outcome is PreDownloadRunOutcome.Completed)
+        assertFalse("Orphan staging MP4 must be swept after online sync", orphanFile.exists())
+    }
+
+    @Test
+    fun foregroundSseReconnectsWhenServerUrlChangesForSameDeviceId() = runBlocking {
+        prefs.savePairingConfig(
+            serverBaseUrl = "http://192.168.1.40:8000",
+            deviceToken = deviceToken,
+            deviceId = deviceA53,
+            deviceName = "Samsung A53",
+            shopeeAccountLabel = "Akun 1",
+        )
+
+        val connectedHosts = CopyOnWriteArrayList<String>()
+        val apiClient = buildApiClient { req ->
+            if (req.url.encodedPath == "/api/v1/events/stream") {
+                connectedHosts.add(req.url.host)
+                respond(
+                    content = "id: e1\nevent: queue.updated\ndata: {\"queue_item_id\":\"q1\"}\n\n",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "text/event-stream"),
+                )
+            } else {
+                respond("{}", HttpStatusCode.OK)
+            }
+        }
+        val scheduler = RecordingPreDownloadScheduler()
+        val manager = ForegroundSseSyncManager(
+            apiClient = apiClient,
+            repository = buildRepository(apiClient),
+            securePrefs = prefs,
+            preDownloadScheduler = scheduler,
+        )
+
+        val collector = async {
+            manager.collectWhileActive(debounceMs = 0L, reconnect = false)
+        }
+        repeat(30) {
+            if (connectedHosts.contains("192.168.1.40")) return@repeat
+            delay(20L)
+        }
+        assertTrue("Initial SSE connection expected", connectedHosts.contains("192.168.1.40"))
+
+        // Migrate Server URL while keeping the EXACT SAME deviceId
+        prefs.savePairingConfig(
+            serverBaseUrl = "http://192.168.1.99:8000",
+            deviceToken = deviceToken,
+            deviceId = deviceA53,
+            deviceName = "Samsung A53",
+            shopeeAccountLabel = "Akun 1",
+        )
+        repeat(30) {
+            if (connectedHosts.contains("192.168.1.99")) return@repeat
+            delay(20L)
+        }
+        collector.cancel()
+
+        assertTrue(
+            "SSE listener must reconnect to new server host even when deviceId did not change",
+            connectedHosts.contains("192.168.1.99"),
+        )
+    }
+
+    @Test
+    fun notifyImmediatePostPersistedEnqueuesPreDownloadOnceWithoutDuplicateReplace() {
+        prefs.savePairingConfig(
+            serverBaseUrl = "http://192.168.1.20:8000",
+            deviceToken = deviceToken,
+            deviceId = deviceA53,
+            deviceName = "Samsung A53",
+            shopeeAccountLabel = "Akun 1",
+        )
+        val scheduler = RecordingPreDownloadScheduler()
+        val grantedChecker = object : DevicePermissionChecker() {
+            override fun inspect(context: Context) = com.shofast.app.domain.permissions.DevicePermissionEvaluator.evaluate(
+                com.shofast.app.domain.permissions.PermissionHealthSnapshot(
+                    accessibilityGranted = true,
+                    overlayGranted = true,
+                    exactAlarmGranted = true,
+                    batteryUnrestrictedGranted = true,
+                    notificationsGranted = true,
+                    sdkInt = 34,
+                    manufacturer = "samsung",
+                ),
+            )
+        }
+        val bridge = Phase6AutopilotActionBridge(
+            permissionChecker = grantedChecker,
+            securePrefs = prefs,
+            preDownloadScheduler = scheduler,
+            mediaStoreHelper = mediaStoreHelper,
+        )
+        val item = sampleQueueEntity(
+            id = "q-imm-once",
+            sequenceNumber = 4L,
+            targetDeviceId = deviceA53,
+            backendTaskId = "task_imm_00000001",
+            fileHashSha256 = "c".repeat(64),
+            localFilePath = null,
+        )
+
+        val result = bridge.notifyImmediatePostPersisted(context, item) { false }
+        assertTrue(result is AutopilotLaunchResult.PendingLocalMedia)
+        assertEquals("Must enqueue expedited pre-download exactly once (no duplicate REPLACE)", 1, scheduler.triggers.size)
+        assertEquals("immediate_post_created", scheduler.triggers.first().reason)
+    }
+
+    @Test
+    fun videoPreDownloadWorkerMapsOutcomesAndSchedulerEnforcesConnectedNetworkConstraints() = runBlocking {
+        val wmConfig = Configuration.Builder()
+            .setExecutor(SynchronousExecutor())
+            .build()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context, wmConfig)
+
+        val wmScheduler = WorkManagerPreDownloadScheduler(context)
+        wmScheduler.ensurePeriodicSyncScheduled()
+        wmScheduler.enqueueImmediateSyncAndPreDownload(queueId = "q-wm-1", expedited = true, reason = "urgent_test")
+
+        val wm = WorkManager.getInstance(context)
+        val periodicInfos = wm.getWorkInfosForUniqueWork(WorkManagerPreDownloadScheduler.UNIQUE_PERIODIC_WORK_NAME).get()
+        assertEquals(1, periodicInfos.size)
+        assertEquals(NetworkType.CONNECTED, periodicInfos.first().constraints.requiredNetworkType)
+
+        val urgentInfos = wm.getWorkInfosForUniqueWork("${WorkManagerPreDownloadScheduler.UNIQUE_URGENT_WORK_PREFIX}q-wm-1").get()
+        assertEquals(1, urgentInfos.size)
+        assertEquals(NetworkType.CONNECTED, urgentInfos.first().constraints.requiredNetworkType)
+
+        // Now directly instantiate & run VideoPreDownloadWorker via TestListenableWorkerBuilder
+        prefs.savePairingConfig(
+            serverBaseUrl = "http://192.168.1.50:8000",
+            deviceToken = deviceToken,
+            deviceId = deviceA53,
+            deviceName = "Samsung A53",
+            shopeeAccountLabel = "Akun 1",
+        )
+        db.queueDao().upsertQueueItem(
+            sampleQueueEntity("q-worker-retry", 50L, deviceA53, "task_wrk_00000001", "d".repeat(64)),
+        )
+        val offlineApi = buildApiClient { respond("{}", HttpStatusCode.ServiceUnavailable) }
+        val failingDownloader = object : MediaDownloadClient {
+            override suspend fun downloadFileResumable(url: String, targetPartFile: File, allowRangeResume: Boolean) =
+                MediaDownloadOutcome.TransientFailure(503, "Offline")
+        }
+        val coordinator = VideoPreDownloadCoordinator(
+            repository = buildRepository(offlineApi),
+            apiClient = offlineApi,
+            queueDao = db.queueDao(),
+            securePrefs = prefs,
+            mediaStoreHelper = mediaStoreHelper,
+            downloadClient = failingDownloader,
+            alarmReconciler = RecordingAlarmReconciler(),
+        )
+        val factory = object : WorkerFactory() {
+            override fun createWorker(
+                appContext: Context,
+                workerClassName: String,
+                workerParameters: WorkerParameters,
+            ): ListenableWorker = VideoPreDownloadWorker(appContext, workerParameters, coordinator)
+        }
+
+        // Attempt 0 (< 5) -> Result.retry()
+        val retryWorker = TestListenableWorkerBuilder<VideoPreDownloadWorker>(context)
+            .setWorkerFactory(factory)
+            .setInputData(workDataOf(VideoPreDownloadWorker.KEY_TARGET_QUEUE_ID to "q-worker-retry"))
+            .setRunAttemptCount(0)
+            .build()
+        assertEquals(ListenableWorker.Result.retry(), retryWorker.doWork())
+
+        // Attempt 4 (5th and final attempt) -> RetriesExhausted -> Result.success() (keeps scheduled + warning log)
+        val exhaustedWorker = TestListenableWorkerBuilder<VideoPreDownloadWorker>(context)
+            .setWorkerFactory(factory)
+            .setInputData(workDataOf(VideoPreDownloadWorker.KEY_TARGET_QUEUE_ID to "q-worker-retry"))
+            .setRunAttemptCount(4)
+            .build()
+        assertEquals(ListenableWorker.Result.success(), exhaustedWorker.doWork())
+        assertEquals("scheduled", db.queueDao().getQueueWithProducts("q-worker-retry")!!.item.status)
+
+        wmScheduler.cancelAllWork()
     }
 }

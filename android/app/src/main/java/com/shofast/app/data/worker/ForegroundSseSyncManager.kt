@@ -34,8 +34,9 @@ class ForegroundSseSyncManager @Inject constructor(
         debounceMs: Long = DEFAULT_DEBOUNCE_MS,
         reconnect: Boolean = true,
     ) {
-        securePrefs.currentDeviceIdFlow.collectLatest { deviceId ->
-            if (deviceId.isNullOrBlank() || !securePrefs.isPaired()) {
+        securePrefs.pairingRevisionFlow.collectLatest {
+            val deviceId = securePrefs.getDeviceId()?.takeIf { it.isNotBlank() }
+            if (deviceId == null || !securePrefs.isPaired()) {
                 return@collectLatest
             }
             collectStreamForDevice(

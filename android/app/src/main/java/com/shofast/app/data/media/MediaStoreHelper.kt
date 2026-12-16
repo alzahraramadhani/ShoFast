@@ -466,7 +466,7 @@ class MediaStoreHelper internal constructor(
         }
 
         // Fallback sweep for any Movies/ShoFast/sf_{queueId}_* entries if prefs missed one
-        val fallbackCount = sweepPublishedEntriesForPrefix("${FILE_PREFIX}${safeId}_")
+        val fallbackCount = sweepPublishedEntriesForQueue(safeId)
         return deleted || fallbackCount > 0
     }
 
@@ -490,7 +490,7 @@ class MediaStoreHelper internal constructor(
                 trackedDeleted = deleteMediaUriOrFile(trackedUri)
                 clearPublishedMediaUri(safeId)
             }
-            fallbackCount = sweepPublishedEntriesForPrefix("${FILE_PREFIX}${safeId}_")
+            fallbackCount = sweepPublishedEntriesForQueue(safeId)
         }
 
         var stagingDeleted = false
@@ -601,6 +601,34 @@ class MediaStoreHelper internal constructor(
         return removedCount
     }
 
+    /**
+     * Sweeps orphaned app-private staging MP4, `.part`, and thumbnail files whose queue ID is
+     * NOT in [retainQueueIds] (e.g., items deleted, cancelled, completed, or reassigned remotely).
+     */
+    fun sweepOrphanedStagingFiles(retainQueueIds: Set<String>): Int {
+        var removedCount = 0
+
+        val stagingDir = getStagingVideoDirectory()
+        stagingDir.listFiles()?.forEach { file ->
+            if (!file.isFile) return@forEach
+            val extractedId = extractQueueIdFromStagingVideoName(file.name) ?: return@forEach
+            if (extractedId !in retainQueueIds && deleteIfWithinSandbox(file)) {
+                removedCount++
+            }
+        }
+
+        val thumbDir = getStagingThumbnailDirectory()
+        thumbDir.listFiles()?.forEach { file ->
+            if (!file.isFile) return@forEach
+            val extractedId = extractQueueIdFromStagingThumbName(file.name) ?: return@forEach
+            if (extractedId !in retainQueueIds && deleteIfWithinSandbox(file)) {
+                removedCount++
+            }
+        }
+
+        return removedCount
+    }
+
     fun computeSha256Hex(file: File): String {
         require(file.exists() && file.isFile) { "File untuk verifikasi SHA-256 tidak ditemukan." }
         val digest = MessageDigest.getInstance("SHA-256")
@@ -626,9 +654,11 @@ class MediaStoreHelper internal constructor(
         )
     }
 
-    private fun sweepPublishedEntriesForPrefix(displayNamePrefix: String): Int {
+    private fun sweepPublishedEntriesForQueue(safeQueueId: String): Int {
+        val displayNamePrefix = "${FILE_PREFIX}${safeQueueId}_"
         var count = 0
-        for ((uri, _) in platform.queryShoFastPublishedUris(displayNamePrefix)) {
+        for ((uri, displayName) in platform.queryShoFastPublishedUris(displayNamePrefix)) {
+            if (extractQueueIdFromPublishedName(displayName) != safeQueueId) continue
             if (platform.deleteUri(uri) > 0) {
                 count++
             }
@@ -636,7 +666,9 @@ class MediaStoreHelper internal constructor(
         if (platform.sdkInt < Build.VERSION_CODES.Q) {
             val legacyDir = platform.resolveLegacyShoFastDirectory()
             legacyDir.listFiles()?.forEach { file ->
-                if (file.isFile && file.name.startsWith(displayNamePrefix) && file.name.endsWith(".mp4")) {
+                if (file.isFile &&
+                    extractQueueIdFromPublishedName(file.name) == safeQueueId
+                ) {
                     if (runCatching { file.delete() }.getOrDefault(false)) {
                         count++
                     }
@@ -732,6 +764,32 @@ class MediaStoreHelper internal constructor(
             val tsSuffix = body.substring(lastUnderscore + 1)
             if (tsSuffix.isEmpty() || !tsSuffix.all { it.isDigit() }) return null
             val candidateId = body.substring(0, lastUnderscore)
+            return candidateId.takeIf { SAFE_QUEUE_ID_REGEX.matches(it) }
+        }
+
+        internal fun extractQueueIdFromStagingVideoName(fileName: String): String? {
+            if (!fileName.startsWith(FILE_PREFIX)) return null
+            val candidateId = when {
+                fileName.endsWith(".mp4.part") -> fileName.removePrefix(FILE_PREFIX).removeSuffix(".mp4.part")
+                fileName.endsWith(".mp4") -> fileName.removePrefix(FILE_PREFIX).removeSuffix(".mp4")
+                else -> return null
+            }
+            return candidateId.takeIf { SAFE_QUEUE_ID_REGEX.matches(it) }
+        }
+
+        internal fun extractQueueIdFromStagingThumbName(fileName: String): String? {
+            if (!fileName.startsWith(FILE_PREFIX)) return null
+            val withoutPrefix = fileName.removePrefix(FILE_PREFIX)
+            val candidateId = when {
+                withoutPrefix.endsWith(".thumb.part") -> withoutPrefix.removeSuffix(".thumb.part")
+                else -> {
+                    val dotIdx = withoutPrefix.lastIndexOf('.')
+                    if (dotIdx <= 0) return null
+                    val ext = withoutPrefix.substring(dotIdx + 1).lowercase()
+                    if (ext !in ALLOWED_THUMB_EXTENSIONS) return null
+                    withoutPrefix.substring(0, dotIdx)
+                }
+            }
             return candidateId.takeIf { SAFE_QUEUE_ID_REGEX.matches(it) }
         }
     }

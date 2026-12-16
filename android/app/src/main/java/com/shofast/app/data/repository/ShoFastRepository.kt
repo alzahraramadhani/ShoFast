@@ -397,12 +397,19 @@ class ShoFastRepository @Inject constructor(
         }
         val settings = deviceSettingsDao.getSettings(item.targetDeviceId)
 
-        val windowStart = parseLocalTimeOrDefault(settings?.windowStartTime, LocalTime.of(9, 0))
-        val windowEnd = parseLocalTimeOrDefault(settings?.windowEndTime, LocalTime.of(17, 0))
-        val dailyQuota = settings?.dailyVideoQuota ?: 5
+        val rawWindowStart = parseLocalTimeOrDefault(settings?.windowStartTime, LocalTime.of(9, 0))
+        val rawWindowEnd = parseLocalTimeOrDefault(settings?.windowEndTime, LocalTime.of(17, 0))
+        val rawDailyQuota = (settings?.dailyVideoQuota ?: 5).coerceAtLeast(1)
         val minCooldown = maxOf(
             settings?.minCooldownMinutes ?: LocalRandomRescheduler.DEFAULT_MIN_COOLDOWN_MINUTES,
             LocalRandomRescheduler.DEFAULT_MIN_COOLDOWN_MINUTES,
+        )
+
+        val (windowStart, windowEnd, dailyQuota) = resolveFeasibleWindowParams(
+            rawWindowStart = rawWindowStart,
+            rawWindowEnd = rawWindowEnd,
+            rawDailyQuota = rawDailyQuota,
+            minCooldownMinutes = minCooldown,
         )
 
         val occupiedTimestamps = queueDao
@@ -767,6 +774,44 @@ class ShoFastRepository @Inject constructor(
             existingLocalThumbPath = if (invalidateLocalThumb) null else existing?.localThumbnailPath,
             allowServerLocalFilePath = !invalidateLocalVideo && isOwnedByCurrentDevice,
         )
+    }
+
+    private fun resolveFeasibleWindowParams(
+        rawWindowStart: LocalTime,
+        rawWindowEnd: LocalTime,
+        rawDailyQuota: Int,
+        minCooldownMinutes: Int,
+    ): Triple<LocalTime, LocalTime, Int> {
+        val directValid = runCatching {
+            localRescheduler.validateWindowParameters(
+                dailyQuota = rawDailyQuota,
+                windowStart = rawWindowStart,
+                windowEnd = rawWindowEnd,
+                minCooldownMinutes = minCooldownMinutes,
+            )
+        }.isSuccess
+        if (directValid) {
+            return Triple(rawWindowStart, rawWindowEnd, rawDailyQuota)
+        }
+
+        val windowMinutes = (rawWindowEnd.toSecondOfDay() - rawWindowStart.toSecondOfDay()) / 60
+        if (windowMinutes > 0) {
+            val maxFeasibleQuota = ((windowMinutes - 1) / minCooldownMinutes + 1).coerceAtLeast(1)
+            val clampedQuota = rawDailyQuota.coerceAtMost(maxFeasibleQuota)
+            val clampedValid = runCatching {
+                localRescheduler.validateWindowParameters(
+                    dailyQuota = clampedQuota,
+                    windowStart = rawWindowStart,
+                    windowEnd = rawWindowEnd,
+                    minCooldownMinutes = minCooldownMinutes,
+                )
+            }.isSuccess
+            if (clampedValid) {
+                return Triple(rawWindowStart, rawWindowEnd, clampedQuota)
+            }
+        }
+
+        return Triple(LocalTime.of(9, 0), LocalTime.of(17, 0), 5)
     }
 
     private fun parseLocalTimeOrDefault(raw: String?, fallback: LocalTime): LocalTime {

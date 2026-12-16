@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import com.shofast.app.data.local.CanonicalTimestamp
@@ -12,6 +13,7 @@ import com.shofast.app.data.local.QueueDao
 import com.shofast.app.data.local.QueueEntity
 import com.shofast.app.data.media.MediaStoreHelper
 import com.shofast.app.data.repository.ShoFastRepository
+import com.shofast.app.data.security.LogRedactor
 import com.shofast.app.data.security.SecurePrefsManager
 import com.shofast.app.data.worker.PreDownloadScheduler
 import com.shofast.app.data.worker.QueueAlarmReconciler
@@ -32,6 +34,7 @@ data class AlarmReconcileReport(
     val immediateTriggeredCount: Int = 0,
     val overdueRescheduledCount: Int = 0,
     val futureAlarmsArmedCount: Int = 0,
+    val canceledStaleAlarmsCount: Int = 0,
     val missingMediaPreDownloadTriggeredCount: Int = 0,
     val exactPermissionMissing: Boolean = false,
 )
@@ -134,7 +137,11 @@ class ExactAlarmScheduler internal constructor(
     private val alarmPlatform: ExactAlarmPlatformAdapter,
     private val clockProvider: () -> Instant,
     private val activeQueueIdProvider: () -> String?,
+    private val armedAlarmsPrefs: SharedPreferences? = null,
 ) : QueueAlarmReconciler {
+
+    private val armedLock = Any()
+    private val inMemoryArmedIds = LinkedHashSet<String>()
 
     @Inject
     constructor(
@@ -155,13 +162,18 @@ class ExactAlarmScheduler internal constructor(
         alarmPlatform = AndroidExactAlarmPlatformAdapter(context),
         clockProvider = { Instant.now() },
         activeQueueIdProvider = { AutopilotForegroundService.currentActiveQueueId() },
+        armedAlarmsPrefs = context.getSharedPreferences(ARMED_ALARMS_PREFS_NAME, Context.MODE_PRIVATE),
     )
 
-    fun scheduleExactAlarm(queueId: String, triggerAtMillis: Long): Boolean =
-        alarmPlatform.scheduleExact(queueId, triggerAtMillis)
+    fun scheduleExactAlarm(queueId: String, triggerAtMillis: Long): Boolean {
+        val exact = alarmPlatform.scheduleExact(queueId, triggerAtMillis)
+        recordArmedId(queueId)
+        return exact
+    }
 
     fun cancelAlarm(queueId: String) {
         alarmPlatform.cancel(queueId)
+        removeArmedId(queueId)
     }
 
     override suspend fun reconcileAlarmsForCurrentDevice(reason: String) {
@@ -207,18 +219,19 @@ class ExactAlarmScheduler internal constructor(
         var futureCount = 0
         var missingMediaTriggered = 0
         var exactMissing = false
+        val newlyArmedIds = LinkedHashSet<String>()
 
         val immediateOverdue = overdueItems.filter { it.first.isImmediate }
         val nonImmediateOverdue = overdueItems.filterNot { it.first.isImmediate }
 
-        // 4a. Immediate overdue items (user explicitly toggled Posting Langsung) execute right away
-        for ((item, _) in immediateOverdue) {
+        // 4a. Immediate overdue items (user explicitly toggled Posting Langsung) execute right away,
+        // staggered slightly so multiple immediate items never collide on the same millisecond.
+        immediateOverdue.forEachIndexed { idx, (item, _) ->
             if (hasValidLocalVideoFile(item)) {
-                val armedExact = alarmPlatform.scheduleExact(
-                    item.id,
-                    now.toEpochMilli() + IMMEDIATE_TRIGGER_LEAD_MS,
-                )
+                val triggerAtMs = now.toEpochMilli() + IMMEDIATE_TRIGGER_LEAD_MS + (idx * IMMEDIATE_STAGGER_MS)
+                val armedExact = alarmPlatform.scheduleExact(item.id, triggerAtMs)
                 if (!armedExact) exactMissing = true
+                newlyArmedIds.add(item.id)
                 immediateCount++
             } else {
                 preDownloadScheduler.enqueueImmediateSyncAndPreDownload(
@@ -231,8 +244,10 @@ class ExactAlarmScheduler internal constructor(
         }
 
         // 4b. Non-immediate overdue items follow Anti-Bot Rule #3:
-        // Execute immediately ONLY when single overdue item <= 15m overdue AND within active WIB window.
-        val canRunSingleOverdueNow = nonImmediateOverdue.size == 1 &&
+        // Execute immediately ONLY when no immediate item is already firing AND there is a single
+        // overdue item <= 15m late AND we are inside the device's active WIB posting window.
+        val canRunSingleOverdueNow = immediateOverdue.isEmpty() &&
+            nonImmediateOverdue.size == 1 &&
             withinActiveWindow &&
             Duration.between(nonImmediateOverdue.first().second, now) <= MAX_IMMEDIATE_OVERDUE_DURATION
 
@@ -244,6 +259,7 @@ class ExactAlarmScheduler internal constructor(
                     now.toEpochMilli() + IMMEDIATE_TRIGGER_LEAD_MS,
                 )
                 if (!armedExact) exactMissing = true
+                newlyArmedIds.add(item.id)
                 immediateCount++
             } else {
                 preDownloadScheduler.enqueueImmediateSyncAndPreDownload(
@@ -256,12 +272,13 @@ class ExactAlarmScheduler internal constructor(
         } else {
             for ((item, _) in nonImmediateOverdue) {
                 alarmPlatform.cancel(item.id)
-                val newSlotWib = runCatching {
+                val rescheduleResult = runCatching {
                     repository.rescheduleLocallyOnOverlayCancel(
                         queueId = item.id,
                         nowWib = nowWib,
                     )
-                }.getOrNull()
+                }
+                val newSlotWib = rescheduleResult.getOrNull()
 
                 if (newSlotWib != null) {
                     val armedExact = alarmPlatform.scheduleExact(
@@ -269,6 +286,7 @@ class ExactAlarmScheduler internal constructor(
                         newSlotWib.toInstant().toEpochMilli(),
                     )
                     if (!armedExact) exactMissing = true
+                    newlyArmedIds.add(item.id)
                     rescheduledCount++
 
                     runCatching {
@@ -276,6 +294,18 @@ class ExactAlarmScheduler internal constructor(
                             stepName = STEP_OVERDUE_AUTO_RESCHEDULED,
                             status = "info",
                             message = "Jadwal Video #${item.sequenceNumber} terlewat ($reason) — dijadwalkan ulang acak aman (cooldown >= 45m) ke ${newSlotWib.toLocalDate()} ${newSlotWib.toLocalTime()} WIB.",
+                            queueItemId = item.id,
+                        )
+                    }
+                } else {
+                    val errText = LogRedactor.redact(
+                        rescheduleResult.exceptionOrNull()?.message ?: "Parameter jadwal tidak valid.",
+                    )
+                    runCatching {
+                        repository.recordLocalLogOfflineFirst(
+                            stepName = STEP_OVERDUE_RESCHEDULE_FAILED,
+                            status = "warning",
+                            message = "Gagal menjadwalkan ulang otomatis Video #${item.sequenceNumber}: $errText",
                             queueItemId = item.id,
                         )
                     }
@@ -287,14 +317,27 @@ class ExactAlarmScheduler internal constructor(
         for ((item, scheduledInstant) in futureItems) {
             val armedExact = alarmPlatform.scheduleExact(item.id, scheduledInstant.toEpochMilli())
             if (!armedExact) exactMissing = true
+            newlyArmedIds.add(item.id)
             futureCount++
         }
+
+        // 6. Cancel stale alarms for items that were deleted, completed, cancelled, failed, or reassigned
+        val previouslyArmed = getTrackedArmedIds()
+        var canceledStaleCount = 0
+        for (staleId in previouslyArmed) {
+            if (staleId !in newlyArmedIds) {
+                alarmPlatform.cancel(staleId)
+                canceledStaleCount++
+            }
+        }
+        replaceTrackedArmedIds(newlyArmedIds)
 
         return AlarmReconcileReport(
             recoveredStuckCount = recoveredCount,
             immediateTriggeredCount = immediateCount,
             overdueRescheduledCount = rescheduledCount,
             futureAlarmsArmedCount = futureCount,
+            canceledStaleAlarmsCount = canceledStaleCount,
             missingMediaPreDownloadTriggeredCount = missingMediaTriggered,
             exactPermissionMissing = exactMissing,
         )
@@ -346,11 +389,55 @@ class ExactAlarmScheduler internal constructor(
         }
     }
 
+    private fun getTrackedArmedIds(): Set<String> = synchronized(armedLock) {
+        if (armedAlarmsPrefs != null) {
+            armedAlarmsPrefs.getStringSet(PREF_KEY_ARMED_IDS, emptySet())?.toSet().orEmpty()
+        } else {
+            inMemoryArmedIds.toSet()
+        }
+    }
+
+    private fun recordArmedId(queueId: String) = synchronized(armedLock) {
+        if (armedAlarmsPrefs != null) {
+            val updated = armedAlarmsPrefs.getStringSet(PREF_KEY_ARMED_IDS, emptySet())?.toMutableSet()
+                ?: mutableSetOf()
+            updated.add(queueId)
+            armedAlarmsPrefs.edit().putStringSet(PREF_KEY_ARMED_IDS, updated).apply()
+        } else {
+            inMemoryArmedIds.add(queueId)
+        }
+    }
+
+    private fun removeArmedId(queueId: String) = synchronized(armedLock) {
+        if (armedAlarmsPrefs != null) {
+            val updated = armedAlarmsPrefs.getStringSet(PREF_KEY_ARMED_IDS, emptySet())?.toMutableSet()
+                ?: mutableSetOf()
+            if (updated.remove(queueId)) {
+                armedAlarmsPrefs.edit().putStringSet(PREF_KEY_ARMED_IDS, updated).apply()
+            }
+        } else {
+            inMemoryArmedIds.remove(queueId)
+        }
+    }
+
+    private fun replaceTrackedArmedIds(newIds: Set<String>) = synchronized(armedLock) {
+        if (armedAlarmsPrefs != null) {
+            armedAlarmsPrefs.edit().putStringSet(PREF_KEY_ARMED_IDS, HashSet(newIds)).apply()
+        } else {
+            inMemoryArmedIds.clear()
+            inMemoryArmedIds.addAll(newIds)
+        }
+    }
+
     companion object {
+        const val ARMED_ALARMS_PREFS_NAME = "shofast_armed_alarms_prefs"
+        private const val PREF_KEY_ARMED_IDS = "armed_queue_ids"
         val MAX_IMMEDIATE_OVERDUE_DURATION: Duration = Duration.ofMinutes(15)
         val STUCK_PROCESSING_THRESHOLD: Duration = Duration.ofMinutes(5)
         const val IMMEDIATE_TRIGGER_LEAD_MS = 2_000L
+        const val IMMEDIATE_STAGGER_MS = 5_000L
         const val STEP_OVERDUE_AUTO_RESCHEDULED = "OVERDUE_AUTO_RESCHEDULED"
+        const val STEP_OVERDUE_RESCHEDULE_FAILED = "OVERDUE_RESCHEDULE_FAILED"
         const val STEP_CRASH_RECOVERY = "CRASH_RECOVERY"
     }
 }

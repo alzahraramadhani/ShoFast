@@ -62,6 +62,13 @@ class SecurePrefsManager(
     private val _currentDeviceIdFlow = MutableStateFlow(decryptString(KEY_DEVICE_ID))
     val currentDeviceIdFlow: StateFlow<String?> = _currentDeviceIdFlow.asStateFlow()
 
+    private val _pairingRevisionFlow = MutableStateFlow(0L)
+    val pairingRevisionFlow: StateFlow<Long> = _pairingRevisionFlow.asStateFlow()
+
+    private fun bumpPairingRevision() {
+        _pairingRevisionFlow.value = _pairingRevisionFlow.value + 1L
+    }
+
     fun getServerBaseUrl(): String? = decryptString(KEY_SERVER_BASE_URL)
 
     fun setServerBaseUrl(rawUrl: String, strictHttpsOnly: Boolean = isStrictHttpsOnly()): String {
@@ -70,6 +77,7 @@ class SecurePrefsManager(
             (result as ServerUrlValidationResult.Invalid).reason
         }
         encryptString(KEY_SERVER_BASE_URL, result.normalizedBaseUrl)
+        bumpPairingRevision()
         return result.normalizedBaseUrl
     }
 
@@ -79,6 +87,7 @@ class SecurePrefsManager(
         val cleaned = token.trim()
         require(cleaned.length >= 16) { "Device token tidak valid (terlalu pendek)." }
         encryptString(KEY_DEVICE_TOKEN, cleaned)
+        bumpPairingRevision()
     }
 
     fun getDeviceId(): String? = decryptString(KEY_DEVICE_ID)
@@ -88,6 +97,7 @@ class SecurePrefsManager(
         require(cleaned.isNotEmpty()) { "Device ID tidak boleh kosong." }
         encryptString(KEY_DEVICE_ID, cleaned)
         _currentDeviceIdFlow.value = cleaned
+        bumpPairingRevision()
     }
 
     fun getDeviceName(): String? = decryptString(KEY_DEVICE_NAME)
@@ -146,6 +156,7 @@ class SecurePrefsManager(
         encryptString(KEY_SHOPEE_ACCOUNT_LABEL, cleanedAccountLabel)
         encryptString(KEY_STRICT_HTTPS_ONLY, strictHttpsOnly.toString())
         _currentDeviceIdFlow.value = cleanedDeviceId
+        bumpPairingRevision()
 
         return PairedDeviceConfig(
             serverBaseUrl = urlResult.normalizedBaseUrl,
@@ -179,6 +190,7 @@ class SecurePrefsManager(
     fun clearAll() {
         backend.clearAll()
         _currentDeviceIdFlow.value = null
+        bumpPairingRevision()
     }
 
     private fun encryptString(key: String, plaintext: String) {

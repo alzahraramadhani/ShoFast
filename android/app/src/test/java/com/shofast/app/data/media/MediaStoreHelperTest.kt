@@ -411,4 +411,45 @@ class MediaStoreHelperTest {
         assertNull(MediaStoreHelper.extractQueueIdFromPublishedName("other_123.mp4"))
         assertNull(MediaStoreHelper.extractQueueIdFromPublishedName("sf_missingts.mp4"))
     }
+
+    @Test
+    fun deletePublishedMediaOnlyDoesNotDeleteSiblingWithMatchingPrefix() = runTest {
+        val platform = FakePlatformAdapter(sdkInt = 34, legacyDir = legacyDir)
+        val helper = buildHelper(platform)
+
+        val f1 = helper.resolveStagingVideoFile("q_1").apply { writeBytes("VIDEO_1".toByteArray()) }
+        val f2 = helper.resolveStagingVideoFile("q_1_sub").apply { writeBytes("VIDEO_2".toByteArray()) }
+
+        val pub1 = helper.publishJustInTimeToMediaStore("q_1", f1, settleDelayMs = 0L)
+        val pub2 = helper.publishJustInTimeToMediaStore("q_1_sub", f2, settleDelayMs = 0L)
+
+        // Clear tracked prefs for q_1 so deletion exercises the MediaStore fallback sweep
+        prefs.edit().clear().commit()
+
+        assertTrue(helper.deletePublishedMediaOnly("q_1"))
+        assertFalse("q_1 published entry must be deleted", platform.entries.containsKey(pub1.mediaUri))
+        assertTrue("Sibling q_1_sub must NOT be deleted by prefix match", platform.entries.containsKey(pub2.mediaUri))
+    }
+
+    @Test
+    fun sweepOrphanedStagingFilesRemovesDeletedOrCompletedWhileRetainingActiveAndFailed() {
+        val platform = FakePlatformAdapter(sdkInt = 34, legacyDir = legacyDir)
+        val helper = buildHelper(platform)
+
+        val keepActive = helper.resolveStagingVideoFile("q-keep-active").apply { writeBytes("A".toByteArray()) }
+        val keepFailed = helper.resolveStagingVideoFile("q-keep-failed").apply { writeBytes("B".toByteArray()) }
+        val keepThumb = helper.resolveStagingThumbnailFile("q-keep-active", "webp").apply { writeBytes("T".toByteArray()) }
+        val orphanMp4 = helper.resolveStagingVideoFile("q-orphan-del").apply { writeBytes("C".toByteArray()) }
+        val orphanPart = helper.resolveStagingPartFile("q-orphan-del").apply { writeBytes("P".toByteArray()) }
+        val orphanThumb = helper.resolveStagingThumbnailFile("q-orphan-del", "webp").apply { writeBytes("O".toByteArray()) }
+
+        val removed = helper.sweepOrphanedStagingFiles(setOf("q-keep-active", "q-keep-failed"))
+        assertEquals(3, removed)
+        assertTrue(keepActive.exists())
+        assertTrue(keepFailed.exists())
+        assertTrue(keepThumb.exists())
+        assertFalse(orphanMp4.exists())
+        assertFalse(orphanPart.exists())
+        assertFalse(orphanThumb.exists())
+    }
 }

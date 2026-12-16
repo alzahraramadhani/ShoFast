@@ -1,5 +1,6 @@
 package com.shofast.app.service
 
+import android.app.Notification
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -20,6 +21,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -56,49 +58,115 @@ class AutopilotForegroundService : Service() {
     @Inject
     lateinit var executionHandler: AutopilotExecutionHandler
 
+    private data class QueuedExecution(
+        val queueId: String,
+        val triggerSource: String,
+    )
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val queueLock = Any()
+    private val pendingQueue = ArrayDeque<QueuedExecution>()
+    private var runnerJob: Job? = null
+    private var latestStartId: Int = -1
+
+    @Volatile
+    private var lastForegroundNotification: Notification? = null
+
+    @Volatile
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Must enter foreground immediately on Android 8-15 to avoid ForegroundServiceDidNotStartInTimeException
-        val initialNotif = notificationHelper.buildForegroundServiceNotification(
-            sequenceNumber = null,
-            statusText = "Memvalidasi jadwal posting ShoFast...",
-        )
-        startForegroundCompat(initialNotif)
+        // Must enter foreground immediately on Android 8-15 to avoid ForegroundServiceDidNotStartInTimeException.
+        // Reuse the active item's notification if already running so arriving intents never clobber it.
+        val foregroundNotif = lastForegroundNotification
+            ?: notificationHelper.buildForegroundServiceNotification(
+                sequenceNumber = null,
+                statusText = "Memvalidasi jadwal posting ShoFast...",
+            ).also { lastForegroundNotification = it }
+        startForegroundCompat(foregroundNotif)
 
         val queueId = intent?.getStringExtra(EXTRA_QUEUE_ID)?.trim()
         val triggerSource = intent?.getStringExtra(EXTRA_TRIGGER_SOURCE)?.trim()
             ?.takeIf { it.isNotEmpty() } ?: "exact_alarm"
 
-        if (queueId.isNullOrEmpty()) {
-            stopServiceCleanly(startId)
-            return START_NOT_STICKY
-        }
-
-        if (!activeQueueIdRef.compareAndSet(null, queueId)) {
-            // Another queue item is currently running; do not interrupt it
-            return START_NOT_STICKY
-        }
-
-        serviceScope.launch {
-            try {
-                acquirePartialWakeLock()
-                processQueueItem(queueId, triggerSource)
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (_: Exception) {
-                // Swallow unexpected errors cleanly after releasing resources
-            } finally {
-                activeQueueIdRef.compareAndSet(queueId, null)
-                releaseWakeLockSafely()
-                stopServiceCleanly(startId)
+        var shouldStopImmediately = false
+        var stopId = startId
+        synchronized(queueLock) {
+            latestStartId = startId
+            if (queueId.isNullOrEmpty()) {
+                if (runnerJob?.isActive != true && pendingQueue.isEmpty()) {
+                    shouldStopImmediately = true
+                    stopId = latestStartId
+                }
+            } else {
+                val alreadyActiveOrQueued = activeQueueIdRef.get() == queueId ||
+                    pendingQueue.any { it.queueId == queueId }
+                if (!alreadyActiveOrQueued) {
+                    pendingQueue.addLast(QueuedExecution(queueId, triggerSource))
+                }
+                if (runnerJob?.isActive != true) {
+                    runnerJob = launchQueueDrainLoop()
+                }
             }
         }
 
+        if (shouldStopImmediately) {
+            lastForegroundNotification = null
+            stopServiceCleanly(stopId)
+        }
+
         return START_NOT_STICKY
+    }
+
+    private fun launchQueueDrainLoop(): Job = serviceScope.launch {
+        try {
+            while (true) {
+                val next: QueuedExecution?
+                var stopIdToFinish = -1
+                synchronized(queueLock) {
+                    next = pendingQueue.removeFirstOrNull()
+                    if (next == null) {
+                        activeQueueIdRef.set(null)
+                        lastForegroundNotification = null
+                        stopIdToFinish = latestStartId
+                        runnerJob = null
+                    } else {
+                        activeQueueIdRef.set(next.queueId)
+                    }
+                }
+
+                if (next == null) {
+                    releaseWakeLockSafely()
+                    if (stopIdToFinish >= 0) {
+                        stopServiceCleanly(stopIdToFinish)
+                    }
+                    break
+                }
+
+                try {
+                    acquirePartialWakeLock()
+                    processQueueItem(next.queueId, next.triggerSource)
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (_: Exception) {
+                    // Swallow unexpected errors cleanly and proceed to any queued items
+                } finally {
+                    activeQueueIdRef.compareAndSet(next.queueId, null)
+                }
+            }
+        } finally {
+            activeQueueIdRef.set(null)
+            releaseWakeLockSafely()
+        }
+    }
+
+    internal suspend fun awaitQueueDrainForTest() {
+        while (true) {
+            val job = synchronized(queueLock) { runnerJob } ?: break
+            job.join()
+        }
     }
 
     internal suspend fun processQueueItem(
@@ -144,6 +212,7 @@ class AutopilotForegroundService : Service() {
             sequenceNumber = item.sequenceNumber,
             statusText = "Menyiapkan eksekusi Video #${item.sequenceNumber}...",
         )
+        lastForegroundNotification = updatedNotif
         runCatching { startForegroundCompat(updatedNotif) }
 
         // Daily Phone Keyguard Flow (Micro-Step 6.4): wait up to 10m if screen is locked
@@ -203,7 +272,12 @@ class AutopilotForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        synchronized(queueLock) {
+            pendingQueue.clear()
+            runnerJob = null
+        }
         activeQueueIdRef.set(null)
+        lastForegroundNotification = null
         serviceScope.cancel()
         releaseWakeLockSafely()
         super.onDestroy()

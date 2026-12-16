@@ -10,6 +10,7 @@ import com.shofast.app.data.remote.dto.QueueStatusUpdateRequestDto
 import com.shofast.app.data.repository.ShoFastRepository
 import com.shofast.app.data.security.LogRedactor
 import com.shofast.app.data.security.SecurePrefsManager
+import com.shofast.app.service.AutopilotForegroundService
 import com.shofast.app.ui.common.ShoFastFormatters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -148,6 +149,10 @@ class VideoPreDownloadCoordinator @Inject constructor(
                     downloadedCount++
                 }
 
+                is SingleItemOutcome.SkippedStale -> {
+                    // Item was deleted, cancelled, or edited concurrently mid-download
+                }
+
                 is SingleItemOutcome.AuthRejected -> {
                     authFailed = true
                     break
@@ -157,6 +162,15 @@ class VideoPreDownloadCoordinator @Inject constructor(
                     failedIds.add(candidate.id)
                     failureReasons.add("Video #${candidate.sequenceNumber}: ${itemOutcome.reason}")
                 }
+            }
+        }
+
+        // 3b. Sweep orphaned staging MP4/thumbnail files for remotely deleted/completed/cancelled items
+        if (!syncOffline && !authFailed) {
+            runCatching {
+                val retainIds = queueDao.getStagingRetainedQueueIdsForDevice(currentDeviceId).toMutableSet()
+                AutopilotForegroundService.currentActiveQueueId()?.let { retainIds.add(it) }
+                mediaStoreHelper.sweepOrphanedStagingFiles(retainQueueIds = retainIds)
             }
         }
 
@@ -190,9 +204,8 @@ class VideoPreDownloadCoordinator @Inject constructor(
             if (failedIds.isNotEmpty()) {
                 val nowIso = CanonicalTimestamp.nowUtc()
                 for (qId in failedIds) {
-                    queueDao.updateLocalStatusOnly(
+                    queueDao.revertLocalDownloadingToScheduled(
                         queueId = qId,
-                        status = "scheduled",
                         updatedAt = nowIso,
                     )
                 }
@@ -255,38 +268,56 @@ class VideoPreDownloadCoordinator @Inject constructor(
                 }
 
                 is MediaDownloadOutcome.Success -> {
+                    var effectiveItem = item
                     val expectedHash = item.fileHashSha256?.trim()
                     if (!expectedHash.isNullOrEmpty()) {
                         val shaOk = mediaStoreHelper.verifySha256(partFile, expectedHash)
                         if (!shaOk) {
-                            runCatching { partFile.delete() }
-                            runCatching {
-                                repository.recordLocalLogOfflineFirst(
-                                    stepName = STEP_PRE_DOWNLOAD_SHA256_MISMATCH,
-                                    status = "warning",
-                                    message = "Checksum SHA-256 Video #${item.sequenceNumber} tidak cocok; file korup dihapus dan akan diunduh ulang.",
-                                    queueItemId = item.id,
-                                )
+                            // Backend lazy_refetch_video_if_missing() re-runs FFmpeg and rotates file_hash_sha256
+                            val refreshedAfterLazyRefetch = tryRecoverLazyRefetchMetadata(item, partFile)
+                            if (refreshedAfterLazyRefetch != null) {
+                                effectiveItem = refreshedAfterLazyRefetch
+                            } else {
+                                runCatching { partFile.delete() }
+                                runCatching {
+                                    repository.recordLocalLogOfflineFirst(
+                                        stepName = STEP_PRE_DOWNLOAD_SHA256_MISMATCH,
+                                        status = "warning",
+                                        message = "Checksum SHA-256 Video #${item.sequenceNumber} tidak cocok; file korup dihapus dan akan diunduh ulang.",
+                                        queueItemId = item.id,
+                                    )
+                                }
+                                return SingleItemOutcome.TransientError("Verifikasi SHA-256 gagal (file korup/terpotong).")
                             }
-                            return SingleItemOutcome.TransientError("Verifikasi SHA-256 gagal (file korup/terpotong).")
                         }
                     } else if (!partFile.exists() || partFile.length() <= 0L) {
                         runCatching { partFile.delete() }
                         return SingleItemOutcome.TransientError("File hasil unduhan kosong.")
                     }
 
+                    // Re-check Room freshness before promoting: abort cleanly if deleted/cancelled/edited mid-download
+                    val latestLocal = queueDao.getQueueWithProducts(effectiveItem.id)?.item
+                    if (!isStillSameDownloadTarget(latestLocal, effectiveItem)) {
+                        runCatching { partFile.delete() }
+                        return SingleItemOutcome.SkippedStale
+                    }
+                    val itemToFinalize = latestLocal!!.copy(
+                        fileHashSha256 = effectiveItem.fileHashSha256 ?: latestLocal.fileHashSha256,
+                        version = maxOf(latestLocal.version, effectiveItem.version),
+                    )
+
                     promotePartFileToStaging(partFile, stagingFile)
-                    val localThumbPath = ensureLocalThumbnail(item, serverBaseUrl)
+                    val localThumbPath = ensureLocalThumbnail(itemToFinalize, serverBaseUrl)
 
                     finalizeReadyItem(
-                        item = item,
+                        item = itemToFinalize,
                         stagingFile = stagingFile,
-                        localThumbPath = localThumbPath ?: item.localThumbnailPath,
+                        localThumbPath = localThumbPath ?: itemToFinalize.localThumbnailPath,
                     )
                     promotedToReady = true
 
                     // Best-effort ack to server cache delete AFTER SHA-256 verification passed
-                    val taskId = item.backendTaskId?.trim()
+                    val taskId = itemToFinalize.backendTaskId?.trim()
                     if (!taskId.isNullOrEmpty() && TASK_ID_REGEX.matches(taskId)) {
                         try {
                             apiClient.deleteVideoCache(taskId)
@@ -303,17 +334,64 @@ class VideoPreDownloadCoordinator @Inject constructor(
         } finally {
             if (!promotedToReady) {
                 withContext(NonCancellable) {
-                    // Never leave item stuck in local 'downloading' status
+                    // Never leave item stuck in local 'downloading' status, and never clobber concurrent terminal edits
                     runCatching {
-                        queueDao.updateLocalStatusOnly(
+                        queueDao.revertLocalDownloadingToScheduled(
                             queueId = item.id,
-                            status = "scheduled",
                             updatedAt = CanonicalTimestamp.nowUtc(),
                         )
                     }
                 }
             }
         }
+    }
+
+    private suspend fun tryRecoverLazyRefetchMetadata(
+        item: QueueEntity,
+        partFile: File,
+    ): QueueEntity? {
+        return try {
+            val fresh = apiClient.getQueueItem(item.id)
+            val freshHash = fresh.fileHashSha256?.trim().orEmpty()
+            val sameActiveTarget = fresh.targetDeviceId == item.targetDeviceId &&
+                fresh.backendTaskId == item.backendTaskId &&
+                fresh.tiktokUrl == item.tiktokUrl &&
+                fresh.status in ACTIVE_DOWNLOAD_STATUSES
+            if (!sameActiveTarget || freshHash.isEmpty() || freshHash.equals(item.fileHashSha256?.trim(), ignoreCase = true)) {
+                return null
+            }
+            if (!mediaStoreHelper.verifySha256(partFile, freshHash)) {
+                return null
+            }
+            val nowIso = CanonicalTimestamp.nowUtc()
+            queueDao.updateServerFileMetadata(
+                queueId = item.id,
+                fileHashSha256 = freshHash,
+                videoSizeBytes = fresh.videoSizeBytes,
+                version = fresh.version,
+                updatedAt = nowIso,
+            )
+            item.copy(
+                fileHashSha256 = freshHash,
+                videoSizeBytes = fresh.videoSizeBytes ?: item.videoSizeBytes,
+                version = fresh.version,
+            )
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isStillSameDownloadTarget(
+        latestLocal: QueueEntity?,
+        original: QueueEntity,
+    ): Boolean {
+        if (latestLocal == null) return false
+        return latestLocal.targetDeviceId == original.targetDeviceId &&
+            latestLocal.status in ACTIVE_DOWNLOAD_STATUSES &&
+            latestLocal.backendTaskId == original.backendTaskId &&
+            latestLocal.tiktokUrl == original.tiktokUrl
     }
 
     private suspend fun finalizeReadyItem(
@@ -349,8 +427,9 @@ class VideoPreDownloadCoordinator @Inject constructor(
                 try {
                     val fresh = apiClient.getQueueItem(item.id)
                     val stillSameVideo = fresh.targetDeviceId == item.targetDeviceId &&
-                        fresh.status in setOf("scheduled", "downloading", "ready") &&
+                        fresh.status in ACTIVE_DOWNLOAD_STATUSES &&
                         fresh.backendTaskId == item.backendTaskId &&
+                        fresh.tiktokUrl == item.tiktokUrl &&
                         (item.fileHashSha256 == null || fresh.fileHashSha256 == item.fileHashSha256)
                     if (stillSameVideo) {
                         val retried = apiClient.updateQueueItemStatus(
@@ -368,8 +447,8 @@ class VideoPreDownloadCoordinator @Inject constructor(
                 } catch (_: Exception) {
                     // Next sync wave will converge
                 }
-            } else {
-                // Keep local 'ready' intact and queue offline sync mutation for transient 5xx
+            } else if (ex.statusCode == 429 || ex.statusCode >= 500) {
+                // Keep local 'ready' intact and queue offline sync mutation ONLY for transient 429/5xx
                 runCatching {
                     repository.updateQueueStatusOfflineFirst(
                         queueId = item.id,
@@ -378,6 +457,7 @@ class VideoPreDownloadCoordinator @Inject constructor(
                     )
                 }
             }
+            // Permanent 4xx (400/401/403/404/422) must NOT poison PendingSyncEntity; next sync reconciles state.
         } catch (_: Exception) {
             // Server momentarily unreachable right after download -> persist offline-first mutation
             runCatching {
@@ -465,6 +545,7 @@ class VideoPreDownloadCoordinator @Inject constructor(
 
     private sealed interface SingleItemOutcome {
         data object Downloaded : SingleItemOutcome
+        data object SkippedStale : SingleItemOutcome
         data class AuthRejected(val message: String) : SingleItemOutcome
         data class TransientError(val reason: String) : SingleItemOutcome
     }
@@ -473,6 +554,7 @@ class VideoPreDownloadCoordinator @Inject constructor(
         const val MAX_WORK_RETRY_ATTEMPTS = 5
         const val STEP_PRE_DOWNLOAD_SHA256_MISMATCH = "PRE_DOWNLOAD_SHA256_MISMATCH"
         const val STEP_PRE_DOWNLOAD_RETRY_EXHAUSTED = "PRE_DOWNLOAD_RETRY_EXHAUSTED"
+        private val ACTIVE_DOWNLOAD_STATUSES = setOf("scheduled", "downloading", "ready")
         private val TASK_ID_REGEX = Regex("^[a-zA-Z0-9_-]{8,64}$")
     }
 }

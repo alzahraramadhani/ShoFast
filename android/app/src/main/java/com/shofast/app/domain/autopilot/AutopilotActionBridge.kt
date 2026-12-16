@@ -48,6 +48,14 @@ interface AutopilotActionBridge {
     ) {}
 
     /**
+     * Phase 6 immediate offline-safe ExactAlarm arming hook (e.g., after local reschedule or schedule edit).
+     */
+    fun scheduleExactAlarm(
+        queueId: String,
+        triggerAtMillis: Long,
+    ) {}
+
+    /**
      * Phase 5 safe hook when only `scheduled_at` changes in Edit Mode (preserving valid local MP4).
      * Phase 6.3 will bind this to cancel/re-register the ExactAlarm PendingIntent.
      */

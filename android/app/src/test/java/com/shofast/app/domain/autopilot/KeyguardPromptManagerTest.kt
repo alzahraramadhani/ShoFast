@@ -391,4 +391,56 @@ class KeyguardPromptManagerTest {
             assertTrue("Jitter $jitter out of [20..90] bounds", jitter in 20L..90L)
         }
     }
+
+    @Test
+    fun cancellingCoroutineMidUnlockWaitUnregistersReceiverAndCancelsPromptNotification() = runBlocking {
+        val item = createStagedItem("q-kg-cancel", 25L)
+        db.queueDao().upsertQueueItem(item)
+
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        shadowOf(km).setKeyguardLocked(true)
+
+        val appShadow = shadowOf(context as android.app.Application)
+        val initialReceiverCount = appShadow.registeredReceivers.size
+
+        val realMonitor = AndroidKeyguardUnlockMonitor(context)
+        val manager = KeyguardPromptManager(
+            unlockMonitor = realMonitor,
+            notificationHelper = notificationHelper,
+            deviceSettingsDao = db.deviceSettingsDao(),
+            repository = repository,
+            exactAlarmScheduler = buildAlarmScheduler(RecordingAlarmPlatform()),
+            clockProvider = { fixedNow },
+            random = Random(3L),
+        )
+
+        val waitJob = async {
+            manager.awaitUnlockOrHandleTimeout(item, graceWindowMs = 60_000L)
+        }
+
+        // Wait until UserPresentReceiver is registered
+        repeat(30) {
+            if (appShadow.registeredReceivers.size > initialReceiverCount) return@repeat
+            delay(20L)
+        }
+        assertTrue(
+            "UserPresentReceiver must be dynamically registered while waiting",
+            appShadow.registeredReceivers.size > initialReceiverCount,
+        )
+
+        // Simulate AutopilotForegroundService.onDestroy() cancelling serviceScope mid-wait
+        waitJob.cancel()
+        waitJob.join()
+
+        assertEquals(
+            "UserPresentReceiver must be cleanly unregistered on cancellation",
+            initialReceiverCount,
+            appShadow.registeredReceivers.size,
+        )
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        assertNull(
+            "Keyguard prompt notification must be cancelled when service stops",
+            shadowOf(nm).getNotification(AutopilotNotificationHelper.NOTIFICATION_ID_KEYGUARD_PROMPT),
+        )
+    }
 }

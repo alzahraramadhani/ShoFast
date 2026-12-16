@@ -23,6 +23,7 @@ class Phase6AutopilotActionBridge internal constructor(
     private val securePrefs: SecurePrefsManager,
     private val preDownloadScheduler: PreDownloadScheduler,
     private val mediaStoreHelper: MediaStoreHelper,
+    private val alarmScheduler: (String, Long) -> Unit = { _, _ -> },
     private val alarmCanceler: (String) -> Unit = {},
     private val serviceStarter: (Context, String, String) -> Unit = { _, _, _ -> },
 ) : AutopilotActionBridge {
@@ -39,6 +40,9 @@ class Phase6AutopilotActionBridge internal constructor(
         securePrefs = securePrefs,
         preDownloadScheduler = preDownloadScheduler,
         mediaStoreHelper = mediaStoreHelper,
+        alarmScheduler = { queueId, triggerAtMs ->
+            exactAlarmScheduler.scheduleExactAlarm(queueId, triggerAtMs)
+        },
         alarmCanceler = { queueId -> exactAlarmScheduler.cancelAlarm(queueId) },
         serviceStarter = { ctx, qId, source ->
             AutopilotForegroundService.startForQueueItem(ctx, qId, source)
@@ -49,6 +53,18 @@ class Phase6AutopilotActionBridge internal constructor(
         context: Context,
         item: QueueEntity,
         fileExistsChecker: (String) -> Boolean,
+    ): AutopilotLaunchResult = requestManualExecutionInternal(
+        context = context,
+        item = item,
+        fileExistsChecker = fileExistsChecker,
+        enqueueOnMissingMedia = true,
+    )
+
+    private fun requestManualExecutionInternal(
+        context: Context,
+        item: QueueEntity,
+        fileExistsChecker: (String) -> Boolean,
+        enqueueOnMissingMedia: Boolean,
     ): AutopilotLaunchResult {
         val currentDeviceId = securePrefs.getDeviceId()
         if (!currentDeviceId.isNullOrBlank() && item.targetDeviceId != currentDeviceId) {
@@ -75,11 +91,13 @@ class Phase6AutopilotActionBridge internal constructor(
         val localPath = item.localFilePath?.trim()
         val hasLocalMp4 = !localPath.isNullOrBlank() && fileExistsChecker(localPath)
         if (!hasLocalMp4) {
-            preDownloadScheduler.enqueueImmediateSyncAndPreDownload(
-                queueId = item.id,
-                expedited = true,
-                reason = "manual_missing_mp4",
-            )
+            if (enqueueOnMissingMedia) {
+                preDownloadScheduler.enqueueImmediateSyncAndPreDownload(
+                    queueId = item.id,
+                    expedited = true,
+                    reason = "manual_missing_mp4",
+                )
+            }
             return AutopilotLaunchResult.PendingLocalMedia(
                 message = "Video #${item.sequenceNumber} belum ada di staging lokal HP. " +
                     "Unduhan prioritas tinggi sedang dijalankan — coba jalankan kembali setelah status Siap.",
@@ -101,7 +119,8 @@ class Phase6AutopilotActionBridge internal constructor(
         fileExistsChecker: (String) -> Boolean,
     ): AutopilotLaunchResult {
         val currentDeviceId = securePrefs.getDeviceId()
-        if (currentDeviceId.isNullOrBlank() || item.targetDeviceId == currentDeviceId) {
+        val ownedByCurrent = currentDeviceId.isNullOrBlank() || item.targetDeviceId == currentDeviceId
+        if (ownedByCurrent) {
             preDownloadScheduler.enqueueImmediateSyncAndPreDownload(
                 queueId = item.id,
                 expedited = true,
@@ -113,7 +132,12 @@ class Phase6AutopilotActionBridge internal constructor(
             )
         }
 
-        val check = requestManualExecution(context, item, fileExistsChecker)
+        val check = requestManualExecutionInternal(
+            context = context,
+            item = item,
+            fileExistsChecker = fileExistsChecker,
+            enqueueOnMissingMedia = false,
+        )
         return when (check) {
             is AutopilotLaunchResult.ReadyStub -> AutopilotLaunchResult.ReadyStub(
                 message = "Video #${item.sequenceNumber} disimpan (Posting Langsung) dan siap — " +
@@ -147,6 +171,13 @@ class Phase6AutopilotActionBridge internal constructor(
             expedited = expedited,
             reason = reason,
         )
+    }
+
+    override fun scheduleExactAlarm(
+        queueId: String,
+        triggerAtMillis: Long,
+    ) {
+        alarmScheduler(queueId, triggerAtMillis)
     }
 
     override fun cancelScheduledAlarm(

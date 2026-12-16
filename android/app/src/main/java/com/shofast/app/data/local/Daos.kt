@@ -132,6 +132,35 @@ interface QueueDao {
     )
 
     @Query(
+        "UPDATE queue_items SET status = 'scheduled', updated_at = :updatedAt " +
+            "WHERE id = :queueId AND status = 'downloading'"
+    )
+    suspend fun revertLocalDownloadingToScheduled(
+        queueId: String,
+        updatedAt: String,
+    ): Int
+
+    @Query(
+        "UPDATE queue_items SET file_hash_sha256 = :fileHashSha256, " +
+            "video_size_bytes = COALESCE(:videoSizeBytes, video_size_bytes), " +
+            "version = :version, updated_at = :updatedAt " +
+            "WHERE id = :queueId"
+    )
+    suspend fun updateServerFileMetadata(
+        queueId: String,
+        fileHashSha256: String?,
+        videoSizeBytes: Long?,
+        version: Int,
+        updatedAt: String,
+    )
+
+    @Query(
+        "SELECT id FROM queue_items " +
+            "WHERE target_device_id = :deviceId AND status IN ('scheduled', 'downloading', 'ready', 'processing', 'failed')"
+    )
+    suspend fun getStagingRetainedQueueIdsForDevice(deviceId: String): List<String>
+
+    @Query(
         "UPDATE queue_items SET status = :status, " +
             "local_file_path = :localFilePath, " +
             "local_thumbnail_path = COALESCE(:localThumbnailPath, local_thumbnail_path), " +

@@ -232,6 +232,17 @@ class QueueViewModel @Inject constructor(
             controls.update { it.copy(busyItemId = queueId, errorMessage = null) }
             try {
                 val newSlotWib = repository.rescheduleQueueItemRandom(queueId)
+                val currentDeviceId = securePrefs.getDeviceId()
+                val rescheduledItem = repository.getQueueItemWithProducts(queueId)?.item
+                if (rescheduledItem != null &&
+                    !currentDeviceId.isNullOrBlank() &&
+                    rescheduledItem.targetDeviceId == currentDeviceId
+                ) {
+                    autopilotActionBridge.scheduleExactAlarm(
+                        queueId = queueId,
+                        triggerAtMillis = newSlotWib.toInstant().toEpochMilli(),
+                    )
+                }
                 autopilotActionBridge.triggerSyncAndPreDownload(
                     queueId = queueId,
                     reason = "queue_reschedule",

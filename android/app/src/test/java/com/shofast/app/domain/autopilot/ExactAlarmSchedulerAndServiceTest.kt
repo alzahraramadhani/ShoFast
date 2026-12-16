@@ -15,6 +15,7 @@ import com.google.crypto.tink.aead.AeadConfig
 import com.shofast.app.data.local.CanonicalTimestamp
 import com.shofast.app.data.local.DeviceSettingsEntity
 import com.shofast.app.data.local.QueueEntity
+import com.shofast.app.data.local.QueueItemWithProducts
 import com.shofast.app.data.local.ShoFastDatabase
 import com.shofast.app.data.media.MediaStoreHelper
 import com.shofast.app.data.remote.ShoFastApiClient
@@ -31,7 +32,9 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -44,7 +47,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlarmManager
 import java.io.File
 import java.time.Duration
 import java.time.Instant
@@ -481,5 +486,185 @@ class ExactAlarmSchedulerAndServiceTest {
         assertNotNull("AutopilotForegroundService must be declared in AndroidManifest", fgsInfo)
         assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, fgsInfo!!.foregroundServiceType)
         assertTrue(BootCompletedReceiver.SUPPORTED_ACTIONS.contains(AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED))
+    }
+
+    @Test
+    fun reconcileCancelsStaleAlarmsForDeletedCompletedAndReassignedItems() = runTest {
+        seedDeviceSettings()
+        val nowWib = ZonedDateTime.parse("2026-12-16T11:00:00+07:00[Asia/Jakarta]")
+        val mp4A = createStagedMp4("q-keep-1")
+        val mp4B = createStagedMp4("q-del-2")
+
+        db.queueDao().upsertQueueItems(
+            listOf(
+                makeQueueItem("q-keep-1", 1L, deviceA53, "2026-12-16T14:00:00+07:00", "ready", localFilePath = mp4A),
+                makeQueueItem("q-del-2", 2L, deviceA53, "2026-12-16T15:00:00+07:00", "ready", localFilePath = mp4B),
+            ),
+        )
+
+        val alarmPlatform = RecordingAlarmPlatform()
+        val preDownload = RecordingPreDownloadScheduler()
+        val scheduler = buildScheduler(alarmPlatform, preDownload, nowWib.toInstant())
+
+        // Initial reconcile arms both
+        scheduler.reconcileWithReport("initial")
+        assertTrue(alarmPlatform.armed.containsKey("q-keep-1"))
+        assertTrue(alarmPlatform.armed.containsKey("q-del-2"))
+
+        // Remote delete of q-del-2
+        db.queueDao().deleteQueueItem("q-del-2")
+
+        val report = scheduler.reconcileWithReport("after_remote_delete")
+        assertEquals(1, report.canceledStaleAlarmsCount)
+        assertTrue(alarmPlatform.canceled.contains("q-del-2"))
+        assertFalse(alarmPlatform.armed.containsKey("q-del-2"))
+        assertTrue(alarmPlatform.armed.containsKey("q-keep-1"))
+    }
+
+    @Test
+    fun reconcileStaggersMultipleImmediateOverdueAndAutoReschedulesNonImmediateToPreventBursts() = runTest {
+        seedDeviceSettings()
+        val nowWib = ZonedDateTime.parse("2026-12-16T11:10:00+07:00[Asia/Jakarta]")
+        val mp4Imm1 = createStagedMp4("q-imm-a")
+        val mp4Imm2 = createStagedMp4("q-imm-b")
+        val mp4Sched = createStagedMp4("q-sched-5m")
+
+        db.queueDao().upsertQueueItems(
+            listOf(
+                makeQueueItem("q-imm-a", 1L, deviceA53, "2026-12-16T11:00:00+07:00", "ready", isImmediate = true, localFilePath = mp4Imm1),
+                makeQueueItem("q-imm-b", 2L, deviceA53, "2026-12-16T11:02:00+07:00", "ready", isImmediate = true, localFilePath = mp4Imm2),
+                // Only 5m overdue, but because immediate items are firing, must be auto-rescheduled!
+                makeQueueItem("q-sched-5m", 3L, deviceA53, "2026-12-16T11:05:00+07:00", "ready", isImmediate = false, localFilePath = mp4Sched),
+            ),
+        )
+
+        val alarmPlatform = RecordingAlarmPlatform()
+        val scheduler = buildScheduler(alarmPlatform, RecordingPreDownloadScheduler(), nowWib.toInstant())
+        val report = scheduler.reconcileWithReport("multi_immediate")
+
+        assertEquals(2, report.immediateTriggeredCount)
+        assertEquals(1, report.overdueRescheduledCount)
+
+        val t1 = alarmPlatform.armed["q-imm-a"]!!
+        val t2 = alarmPlatform.armed["q-imm-b"]!!
+        assertEquals(
+            "Multiple immediate overdue items must be staggered cleanly",
+            ExactAlarmScheduler.IMMEDIATE_STAGGER_MS,
+            abs(t2 - t1),
+        )
+        val schedAfter = CanonicalTimestamp.parseInstantOrNull(
+            db.queueDao().getQueueWithProducts("q-sched-5m")!!.item.scheduledAt,
+        )!!
+        assertTrue(schedAfter.isAfter(nowWib.toInstant()))
+    }
+
+    @Test
+    fun reconcileHandlesInvalidDeviceSettingsWindowGracefullyWithoutStrandingOverdueItems() = runTest {
+        // Deliberately invalid/infeasible settings (narrow 30m window with quota 10)
+        seedDeviceSettings(windowStart = "09:00:00", windowEnd = "09:30:00", dailyQuota = 10)
+        val nowWib = ZonedDateTime.parse("2026-12-16T12:00:00+07:00[Asia/Jakarta]")
+        val mp4 = createStagedMp4("q-bad-settings")
+
+        db.queueDao().upsertQueueItem(
+            makeQueueItem("q-bad-settings", 99L, deviceA53, "2026-12-16T10:00:00+07:00", "ready", localFilePath = mp4),
+        )
+
+        val alarmPlatform = RecordingAlarmPlatform()
+        val report = buildScheduler(alarmPlatform, RecordingPreDownloadScheduler(), nowWib.toInstant())
+            .reconcileWithReport("reboot_corrupt_settings")
+
+        assertEquals(1, report.overdueRescheduledCount)
+        assertNotNull("Overdue item must still be armed after graceful fallback", alarmPlatform.armed["q-bad-settings"])
+    }
+
+    @Test
+    fun foregroundServiceQueuesSimultaneousTriggersSequentiallyAndStopsWithLatestStartId() = runBlocking {
+        val mp4A = createStagedMp4("q-sim-1")
+        val mp4B = createStagedMp4("q-sim-2")
+        db.queueDao().upsertQueueItems(
+            listOf(
+                makeQueueItem("q-sim-1", 61L, deviceA53, "2026-12-16T12:00:00+07:00", "ready", localFilePath = mp4A),
+                makeQueueItem("q-sim-2", 62L, deviceA53, "2026-12-16T12:00:00+07:00", "ready", localFilePath = mp4B),
+            ),
+        )
+
+        val firstEntered = CompletableDeferred<Unit>()
+        val allowFirstToFinish = CompletableDeferred<Unit>()
+        val executedOrder = CopyOnWriteArrayList<String>()
+
+        val notifHelper = AutopilotNotificationHelper(context)
+        val unlockedManager = KeyguardPromptManager(
+            unlockMonitor = object : KeyguardUnlockMonitor {
+                override fun isKeyguardLocked(): Boolean = false
+                override suspend fun awaitUserPresent(graceWindowMs: Long): Boolean = true
+            },
+            notificationHelper = notifHelper,
+            deviceSettingsDao = db.deviceSettingsDao(),
+            repository = repository,
+            exactAlarmScheduler = buildScheduler(
+                RecordingAlarmPlatform(),
+                RecordingPreDownloadScheduler(),
+                Instant.parse("2026-12-16T05:00:00Z"),
+            ),
+            clockProvider = { Instant.parse("2026-12-16T05:00:00Z") },
+            random = java.util.Random(7L),
+        )
+        val blockingHandler = object : AutopilotExecutionHandler {
+            override suspend fun onReadyToExecute(itemWithProducts: QueueItemWithProducts, triggerSource: String) {
+                executedOrder.add(itemWithProducts.item.id)
+                if (itemWithProducts.item.id == "q-sim-1") {
+                    firstEntered.complete(Unit)
+                    allowFirstToFinish.await()
+                }
+            }
+        }
+
+        val service = Robolectric.buildService(AutopilotForegroundService::class.java).create().get().apply {
+            queueDao = db.queueDao()
+            securePrefs = prefs
+            mediaStoreHelper = this@ExactAlarmSchedulerAndServiceTest.mediaStoreHelper
+            preDownloadScheduler = RecordingPreDownloadScheduler()
+            notificationHelper = notifHelper
+            keyguardPromptManager = unlockedManager
+            executionHandler = blockingHandler
+        }
+
+        // Fire first intent (startId = 1)
+        service.onStartCommand(AutopilotForegroundService.buildStartIntent(context, "q-sim-1", "exact_alarm"), 0, 1)
+        firstEntered.await()
+
+        // Fire second simultaneous intent (startId = 2) WHILE first is still running
+        service.onStartCommand(AutopilotForegroundService.buildStartIntent(context, "q-sim-2", "manual"), 0, 2)
+        allowFirstToFinish.complete(Unit)
+        service.awaitQueueDrainForTest()
+
+        assertEquals(
+            "Both simultaneous triggers must execute sequentially in FIFO order without dropping the second",
+            listOf("q-sim-1", "q-sim-2"),
+            executedOrder,
+        )
+        assertTrue("Service must stop cleanly using latestStartId (2)", shadowOf(service).isStoppedBySelf)
+        assertEquals(null, AutopilotForegroundService.currentActiveQueueId())
+    }
+
+    @Test
+    fun androidExactAlarmPlatformAdapterSchedulesAndCancelsPendingIntentInAlarmManager() {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val shadowAlarmManager = shadowOf(alarmManager)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+
+        val adapter = AndroidExactAlarmPlatformAdapter(context)
+        val triggerAtMs = Instant.parse("2026-12-16T10:00:00Z").toEpochMilli()
+
+        val armedExact = adapter.scheduleExact("q-real-alarm-1", triggerAtMs)
+        assertTrue(armedExact)
+        assertEquals(1, shadowAlarmManager.scheduledAlarms.size)
+        assertEquals(triggerAtMs, shadowAlarmManager.scheduledAlarms.first().triggerAtTime)
+
+        adapter.cancel("q-real-alarm-1")
+        assertTrue(
+            "Canceling via matching PendingIntent URI + requestCode must remove alarm",
+            shadowAlarmManager.scheduledAlarms.isEmpty(),
+        )
     }
 }
