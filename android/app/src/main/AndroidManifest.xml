@@ -23,6 +23,11 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
 
+    <!-- Required on Android 11+ (API 30+) to query & launch com.shopee.id via PackageManager -->
+    <queries>
+        <package android:name="com.shopee.id" />
+    </queries>
+
     <application
         android:name=".ShoFastApplication"
         android:allowBackup="false"

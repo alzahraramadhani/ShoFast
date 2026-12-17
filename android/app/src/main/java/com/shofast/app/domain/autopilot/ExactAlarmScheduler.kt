@@ -198,9 +198,11 @@ class ExactAlarmScheduler internal constructor(
         val nowLocalTime = nowWib.toLocalTime()
         val withinActiveWindow = !nowLocalTime.isBefore(windowStart) && !nowLocalTime.isAfter(windowEnd)
 
-        // 3. Gather all schedulable items STRICTLY owned by currentDeviceId
+        // 3. Gather all schedulable items STRICTLY owned by currentDeviceId,
+        //    excluding any item currently executing in AutopilotForegroundService.
+        val activeQueueId = activeQueueIdProvider()?.takeIf { it.isNotBlank() }
         val items = queueDao.getSchedulableItemsForDevice(currentDeviceId)
-            .filter { it.targetDeviceId == currentDeviceId }
+            .filter { it.targetDeviceId == currentDeviceId && it.id != activeQueueId }
 
         val overdueItems = mutableListOf<Pair<QueueEntity, Instant>>()
         val futureItems = mutableListOf<Pair<QueueEntity, Instant>>()
@@ -322,13 +324,17 @@ class ExactAlarmScheduler internal constructor(
         }
 
         // 6. Cancel stale alarms for items that were deleted, completed, cancelled, failed, or reassigned
+        //    (never cancel an item actively executing right now).
         val previouslyArmed = getTrackedArmedIds()
         var canceledStaleCount = 0
         for (staleId in previouslyArmed) {
-            if (staleId !in newlyArmedIds) {
+            if (staleId !in newlyArmedIds && staleId != activeQueueId) {
                 alarmPlatform.cancel(staleId)
                 canceledStaleCount++
             }
+        }
+        if (activeQueueId != null && activeQueueId in previouslyArmed) {
+            newlyArmedIds.add(activeQueueId)
         }
         replaceTrackedArmedIds(newlyArmedIds)
 

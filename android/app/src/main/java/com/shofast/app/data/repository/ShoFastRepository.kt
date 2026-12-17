@@ -26,6 +26,7 @@ import com.shofast.app.data.remote.dto.SingleQueueCreateRequestDto
 import com.shofast.app.data.security.LogRedactor
 import com.shofast.app.data.security.SecurePrefsManager
 import com.shofast.app.domain.scheduler.LocalRandomRescheduler
+import com.shofast.app.service.AutopilotForegroundService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -67,6 +68,10 @@ class ShoFastRepository @Inject constructor(
     private val json: Json,
     private val deviceDirectoryCache: DeviceDirectoryCache,
 ) {
+
+    internal var activeQueueIdProvider: () -> String? = {
+        AutopilotForegroundService.currentActiveQueueId()
+    }
 
     constructor(
         apiClient: ShoFastApiClient,
@@ -306,12 +311,13 @@ class ShoFastRepository @Inject constructor(
         }
 
         val pendingQueueIds = pendingSyncDao.getPendingQueueItemIds().toSet()
+        val activeQueueId = activeQueueIdProvider()?.takeIf { it.isNotBlank() }
         val serverIds = fetchedDtos.keys
         val entities = mutableListOf<QueueEntity>()
         for (dto in fetchedDtos.values) {
             val existing = queueDao.getQueueWithProducts(dto.id)?.item
-            // Never clobber local offline mutations before PendingSync replay completes
-            if (dto.id in pendingQueueIds && existing != null) {
+            // Never clobber local offline mutations or an actively uploading item mid-execution
+            if ((dto.id in pendingQueueIds || dto.id == activeQueueId) && existing != null) {
                 entities.add(existing)
                 continue
             }
@@ -329,7 +335,7 @@ class ShoFastRepository @Inject constructor(
                 queueDao.getQueueIdsForDevice(deviceId)
             }
             val staleIds = localScopedIds.filter { id ->
-                id !in serverIds && id !in pendingQueueIds
+                id !in serverIds && id !in pendingQueueIds && id != activeQueueId
             }
             if (staleIds.isNotEmpty()) {
                 staleIds.chunked(500).forEach { chunk ->
