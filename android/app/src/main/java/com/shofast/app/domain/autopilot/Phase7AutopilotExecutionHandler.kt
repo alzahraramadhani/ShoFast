@@ -230,9 +230,48 @@ class Phase7AutopilotExecutionHandler internal constructor(
                     return@coroutineScope
                 }
 
-                if (result is StateMachineExecutionResult.HandoffPending) {
-                    // Phase 7.1 handoff keeps item ready & preserves staged MP4 cleanly
-                    repository.revertItemAfterEmergencyStopLocal(item.id)
+                when (result) {
+                    is StateMachineExecutionResult.Completed -> {
+                        // STATE_7 already marked completed, deleted MediaStore + staging MP4, and logged success
+                    }
+
+                    is StateMachineExecutionResult.HandoffPending -> {
+                        // Keeps item ready & preserves staged MP4 cleanly
+                        repository.revertItemAfterEmergencyStopLocal(item.id)
+                    }
+
+                    is StateMachineExecutionResult.ZeroProductsAborted -> {
+                        handleZeroProductsAborted(item, result.message)
+                    }
+
+                    is StateMachineExecutionResult.CaptchaOrLoginAborted -> {
+                        // Full Captcha/Login handler wired in Micro-Step 7.5; defensive abort here too
+                        handleZeroRetryHardFailure(
+                            item = item,
+                            stepName = STEP_CAPTCHA_LOGIN_ABORT,
+                            errorMessage = "CAPTCHA_OR_LOGIN_DETECTED: ${result.keywordMatched}",
+                            notifTitle = "Shopee Meminta Verifikasi / Login",
+                            notifMessage = "Otomasi Video #${item.sequenceNumber} dihentikan seketika. Buka Shopee manual.",
+                            redactedDump = result.redactedNodeDump,
+                        )
+                    }
+
+                    is StateMachineExecutionResult.TransientFailure -> {
+                        // Micro-Step 7.5 replaces this with unified TransientRetryCoordinator (+5m + jitter)
+                        withContext(NonCancellable) {
+                            runCatching { mediaStoreHelper.deletePublishedMediaOnly(item.id) }
+                            runCatching { repository.revertItemAfterEmergencyStopLocal(item.id) }
+                            runCatching {
+                                repository.recordLocalLogOfflineFirst(
+                                    stepName = result.stepName,
+                                    status = "warning",
+                                    message = result.reason,
+                                    queueItemId = item.id,
+                                    debugNodeDump = result.redactedNodeDump,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         } catch (ex: CancellationException) {
@@ -248,6 +287,56 @@ class Phase7AutopilotExecutionHandler internal constructor(
             withContext(NonCancellable) {
                 overlayManager.dismiss()
             }
+        }
+    }
+
+    private suspend fun handleZeroProductsAborted(item: QueueEntity, message: String) {
+        handleZeroRetryHardFailure(
+            item = item,
+            stepName = STEP_ZERO_PRODUCTS_ABORTED,
+            errorMessage = "ZERO_PRODUCTS_ATTACHED: $message",
+            notifTitle = "Upload Video #${item.sequenceNumber} Dibatalkan (0 Produk)",
+            notifMessage = "0 produk berhasil disematkan. Perbaiki tautan produk di Studio (file video tetap tersimpan).",
+            redactedDump = null,
+        )
+    }
+
+    private suspend fun handleZeroRetryHardFailure(
+        item: QueueEntity,
+        stepName: String,
+        errorMessage: String,
+        notifTitle: String,
+        notifMessage: String,
+        redactedDump: String?,
+    ) {
+        withContext(NonCancellable) {
+            // Delete JIT MediaStore copy ONLY — preserve app-private staging MP4 so user can fix links in Studio
+            runCatching { mediaStoreHelper.deletePublishedMediaOnly(item.id) }
+            runCatching {
+                repository.updateQueueStatusOfflineFirst(
+                    queueId = item.id,
+                    newStatus = "failed",
+                    errorMessage = errorMessage,
+                )
+            }
+            runCatching { exactAlarmScheduler.cancelAlarm(item.id) }
+            runCatching {
+                repository.recordLocalLogOfflineFirst(
+                    stepName = stepName,
+                    status = "error",
+                    message = errorMessage,
+                    queueItemId = item.id,
+                    debugNodeDump = redactedDump,
+                )
+            }
+            runCatching {
+                notificationHelper.showAutopilotErrorNotification(
+                    sequenceNumber = item.sequenceNumber,
+                    title = notifTitle,
+                    message = notifMessage,
+                )
+            }
+            triggerBestEffortSync(item.id, reason = stepName.lowercase())
         }
     }
 
@@ -295,6 +384,8 @@ class Phase7AutopilotExecutionHandler internal constructor(
         const val STEP_OVERLAY_CANCEL_RESCHEDULED = "OVERLAY_CANCEL_RESCHEDULED"
         const val STEP_OVERLAY_PERMISSION_MISSING = "OVERLAY_PERMISSION_MISSING"
         const val STEP_USER_ABORTED_STOP = "USER_ABORTED_STOP"
+        const val STEP_ZERO_PRODUCTS_ABORTED = "STATE_5_ZERO_PRODUCTS_ABORTED"
+        const val STEP_CAPTCHA_LOGIN_ABORT = "CAPTCHA_LOGIN_ABORT"
         private const val STOP_CANCELLATION_REASON = "USER_ABORTED_STOP"
 
         internal fun computeSnoozeJitterSeconds(rng: Random): Long {

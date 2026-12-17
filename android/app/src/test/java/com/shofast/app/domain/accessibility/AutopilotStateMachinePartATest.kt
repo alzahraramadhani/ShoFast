@@ -461,8 +461,11 @@ class AutopilotStateMachinePartATest {
             onStepProgress = { step, _, _ -> progressSteps.add(step) },
         )
 
-        assertTrue("STATE_1..4 should reach handoff cleanly, got $result", result is StateMachineExecutionResult.HandoffPending)
-        assertEquals(listOf(1, 2, 3, 4), progressSteps)
+        assertTrue(
+            "STATE_1..4 should complete and STATE_5 must abort cleanly when 0 products are attached, got $result",
+            result is StateMachineExecutionResult.ZeroProductsAborted,
+        )
+        assertEquals(listOf(1, 2, 3, 4, 5), progressSteps)
         assertTrue("JIT MediaStore publish MUST happen before tapping Galeri", bridge.jitPublishedBeforeGalleryTap)
         assertTrue("Top-left gallery video (0.9.1) must be picked by bounds", bridge.clickedNodePaths.contains("GALLERY_VIDEO_TAB:0.9.1"))
         assertEquals(1, bridge.enteredTexts.size)
