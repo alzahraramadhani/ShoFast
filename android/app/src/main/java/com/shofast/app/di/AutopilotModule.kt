@@ -7,9 +7,11 @@ import com.shofast.app.data.worker.QueueAlarmReconciler
 import com.shofast.app.data.worker.WorkManagerPreDownloadScheduler
 import com.shofast.app.domain.autopilot.AutopilotActionBridge
 import com.shofast.app.domain.autopilot.AutopilotExecutionHandler
+import com.shofast.app.domain.autopilot.AutopilotStateMachineRunner
 import com.shofast.app.domain.autopilot.ExactAlarmScheduler
 import com.shofast.app.domain.autopilot.Phase6AutopilotActionBridge
-import com.shofast.app.domain.autopilot.Phase6StubAutopilotExecutionHandler
+import com.shofast.app.domain.autopilot.Phase7AutopilotExecutionHandler
+import com.shofast.app.domain.autopilot.Phase7HandoffStateMachineRunner
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -47,6 +49,12 @@ abstract class AutopilotModule {
     @Binds
     @Singleton
     abstract fun bindAutopilotExecutionHandler(
-        impl: Phase6StubAutopilotExecutionHandler,
+        impl: Phase7AutopilotExecutionHandler,
     ): AutopilotExecutionHandler
+
+    @Binds
+    @Singleton
+    abstract fun bindAutopilotStateMachineRunner(
+        impl: Phase7HandoffStateMachineRunner,
+    ): AutopilotStateMachineRunner
 }

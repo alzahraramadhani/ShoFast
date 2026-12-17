@@ -453,6 +453,71 @@ class ShoFastRepository @Inject constructor(
     }
 
     /**
+     * Handles the Overlay `[Tunda 5 Menit]` snooze action offline-first:
+     * - Shifts `scheduled_at` to `+5m + SecureRandom jitter (15..45s)`.
+     * - Clears `is_immediate = 0`, preserves staged MP4 (`localFilePath`), and keeps `ready`/`scheduled`.
+     * - Enqueues an idempotent `queue_reschedule` mutation for later sync when PC/VPS is online.
+     */
+    suspend fun snoozeQueueItemOfflineFirst(
+        queueId: String,
+        newScheduledAtUtc: String,
+    ) {
+        val existing = queueDao.getQueueWithProducts(queueId)?.item
+            ?: throw IllegalArgumentException("Antrean $queueId tidak ditemukan di cache lokal.")
+        val currentDeviceId = securePrefs.getDeviceId()
+        require(currentDeviceId.isNullOrBlank() || existing.targetDeviceId == currentDeviceId) {
+            "Penundaan offline hanya didukung untuk antrean perangkat ini."
+        }
+        val normalizedScheduledAt = CanonicalTimestamp.normalizeToUtc(newScheduledAtUtc)
+        val nowIso = CanonicalTimestamp.nowUtc()
+        val preservedStatus = if (!existing.localFilePath.isNullOrBlank()) "ready" else "scheduled"
+
+        queueDao.updateScheduleLocally(
+            queueId = queueId,
+            newScheduledAt = normalizedScheduledAt,
+            status = preservedStatus,
+            updatedAt = nowIso,
+        )
+
+        val payload = buildJsonObject {
+            put("scheduled_at", normalizedScheduledAt)
+        }
+        pendingSyncDao.enqueue(
+            PendingSyncEntity(
+                clientMutationId = UUID.randomUUID().toString(),
+                mutationType = MUTATION_QUEUE_RESCHEDULE,
+                queueItemId = queueId,
+                expectedVersion = existing.version,
+                payloadJson = payload.toString(),
+                occurredAt = nowIso,
+            ),
+        )
+    }
+
+    /**
+     * Reverts a locally-active queue item back to `ready` (`is_immediate = 0`) after the user
+     * taps emergency `[STOP]` on the Mini Floating HUD, preserving the staged MP4 intact.
+     */
+    suspend fun revertItemAfterEmergencyStopLocal(queueId: String) {
+        queueDao.revertProcessingToReadyAfterStop(
+            queueId = queueId,
+            updatedAt = CanonicalTimestamp.nowUtc(),
+        )
+    }
+
+    /**
+     * Marks a queue item as `processing` strictly locally in Room (never pushed to PendingSync)
+     * so concurrent sync/UI observe active execution without leaking transient device state.
+     */
+    suspend fun markProcessingLocalOnly(queueId: String) {
+        queueDao.updateLocalStatusOnly(
+            queueId = queueId,
+            status = "processing",
+            updatedAt = CanonicalTimestamp.nowUtc(),
+        )
+    }
+
+    /**
      * Records a queue status transition locally (e.g., `completed` or `failed` while PC is off)
      * and enqueues an idempotent `queue_status_update` mutation for later server sync.
      */

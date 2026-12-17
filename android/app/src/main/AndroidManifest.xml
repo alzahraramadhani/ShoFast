@@ -46,6 +46,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Translucent lock-screen wake activity (no USE_FULL_SCREEN_INTENT permission required) -->
+        <activity
+            android:name=".ui.wake.WakeActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:noHistory="true"
+            android:showForAllUsers="false"
+            android:taskAffinity=""
+            android:theme="@style/Theme.ShoFast.Wake" />
+
         <!-- Android 14+ Special Use ForegroundService for scheduled Shopee Video autopilot -->
         <service
             android:name=".service.AutopilotForegroundService"

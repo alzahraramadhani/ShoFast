@@ -109,7 +109,7 @@ class Phase6AutopilotActionBridge internal constructor(
         }
 
         return AutopilotLaunchResult.ReadyStub(
-            message = "Video #${item.sequenceNumber} siap — Overlay & Accessibility terhubung di Fase 7.",
+            message = "Autopilot ShoFast dimulai untuk Video #${item.sequenceNumber} (Overlay hitung mundur 10 detik).",
         )
     }
 
@@ -140,8 +140,7 @@ class Phase6AutopilotActionBridge internal constructor(
         )
         return when (check) {
             is AutopilotLaunchResult.ReadyStub -> AutopilotLaunchResult.ReadyStub(
-                message = "Video #${item.sequenceNumber} disimpan (Posting Langsung) dan siap — " +
-                    "Overlay & Accessibility terhubung di Fase 7.",
+                message = "Video #${item.sequenceNumber} disimpan (Posting Langsung) — Overlay hitung mundur 10 detik dimulai.",
             )
 
             is AutopilotLaunchResult.PendingLocalMedia -> AutopilotLaunchResult.PendingLocalMedia(

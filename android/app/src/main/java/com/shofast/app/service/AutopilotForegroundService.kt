@@ -17,6 +17,8 @@ import com.shofast.app.domain.autopilot.AutopilotExecutionHandler
 import com.shofast.app.domain.autopilot.AutopilotNotificationHelper
 import com.shofast.app.domain.autopilot.KeyguardGateResult
 import com.shofast.app.domain.autopilot.KeyguardPromptManager
+import com.shofast.app.ui.wake.AndroidWakeScreenController
+import com.shofast.app.ui.wake.WakeScreenController
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +59,11 @@ class AutopilotForegroundService : Service() {
 
     @Inject
     lateinit var executionHandler: AutopilotExecutionHandler
+
+    internal var wakeScreenControllerOverride: WakeScreenController? = null
+
+    private fun resolveWakeScreenController(): WakeScreenController =
+        wakeScreenControllerOverride ?: AndroidWakeScreenController(this)
 
     private data class QueuedExecution(
         val queueId: String,
@@ -215,8 +222,20 @@ class AutopilotForegroundService : Service() {
         lastForegroundNotification = updatedNotif
         runCatching { startForegroundCompat(updatedNotif) }
 
+        // Wake lock-screen cleanly (API 26/27+ compat, no USE_FULL_SCREEN_INTENT) BEFORE
+        // KeyguardPromptManager posts the high-priority unlock notification, and auto-finish
+        // WakeActivity immediately once unlocked (Overlay takes over FLAG_KEEP_SCREEN_ON).
+        val wakeController = resolveWakeScreenController()
+        wakeController.wakeLockScreen()
+
         // Daily Phone Keyguard Flow (Micro-Step 6.4): wait up to 10m if screen is locked
-        return when (keyguardPromptManager.awaitUnlockOrHandleTimeout(item)) {
+        val gateResult = try {
+            keyguardPromptManager.awaitUnlockOrHandleTimeout(item)
+        } finally {
+            wakeController.dismissWakeActivity()
+        }
+
+        return when (gateResult) {
             is KeyguardGateResult.AlreadyUnlocked,
             is KeyguardGateResult.UnlockedWithinGraceWindow,
             -> {
@@ -252,9 +271,11 @@ class AutopilotForegroundService : Service() {
             acquire(WAKE_LOCK_TIMEOUT_MS)
         }
         wakeLock = lock
+        activeWakeLockReleaserRef.set { releaseWakeLockSafely() }
     }
 
     private fun releaseWakeLockSafely() {
+        activeWakeLockReleaserRef.set(null)
         val lock = wakeLock
         wakeLock = null
         runCatching {
@@ -290,8 +311,13 @@ class AutopilotForegroundService : Service() {
         private const val WAKE_LOCK_TIMEOUT_MS = 12L * 60L * 1000L // 12 minutes safety cap
 
         private val activeQueueIdRef = AtomicReference<String?>(null)
+        private val activeWakeLockReleaserRef = AtomicReference<(() -> Unit)?>(null)
 
         fun currentActiveQueueId(): String? = activeQueueIdRef.get()
+
+        fun releaseActiveWakeLockNow() {
+            activeWakeLockReleaserRef.getAndSet(null)?.invoke()
+        }
 
         fun buildStartIntent(
             context: Context,

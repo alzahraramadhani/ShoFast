@@ -66,6 +66,7 @@ interface QueueDao {
 
     @Query(
         "UPDATE queue_items SET status = :status, version = :newVersion, " +
+            "is_immediate = CASE WHEN :status IN ('completed', 'failed', 'cancelled') THEN 0 ELSE is_immediate END, " +
             "local_file_path = COALESCE(:localFilePath, local_file_path), " +
             "posted_at = COALESCE(:postedAt, posted_at), " +
             "error_message = :errorMessage, updated_at = :updatedAt " +
@@ -187,6 +188,16 @@ interface QueueDao {
         status: String,
         retryCount: Int,
         errorMessage: String?,
+        updatedAt: String,
+    )
+
+    @Query(
+        "UPDATE queue_items SET status = 'ready', is_immediate = 0, " +
+            "claim_expires_at = NULL, updated_at = :updatedAt " +
+            "WHERE id = :queueId"
+    )
+    suspend fun revertProcessingToReadyAfterStop(
+        queueId: String,
         updatedAt: String,
     )
 
