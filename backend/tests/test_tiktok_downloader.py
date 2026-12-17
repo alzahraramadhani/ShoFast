@@ -57,9 +57,13 @@ def test_build_ytdlp_command_contains_security_flags_and_optional_proxy(tmp_path
     assert "--no-config" in cmd_no_proxy
     assert "--no-exec" in cmd_no_proxy
     assert "--no-playlist" in cmd_no_proxy
-    assert "--allowed-extractors" in cmd_no_proxy
-    idx = cmd_no_proxy.index("--allowed-extractors")
+    assert "--use-extractors" in cmd_no_proxy
+    assert TIKTOK_ALLOWED_EXTRACTORS == "TikTok,vm.tiktok"
+    idx = cmd_no_proxy.index("--use-extractors")
     assert cmd_no_proxy[idx + 1] == TIKTOK_ALLOWED_EXTRACTORS
+    assert "--format" in cmd_no_proxy
+    fmt_idx = cmd_no_proxy.index("--format")
+    assert "format_id!=download" in cmd_no_proxy[fmt_idx + 1]
     assert "--max-filesize" in cmd_no_proxy
     assert "150M" in cmd_no_proxy
     assert "--proxy" not in cmd_no_proxy
@@ -221,6 +225,56 @@ async def test_download_tiktok_nonzero_exit_raises_502_and_cleans_partials(
 
     assert exc_info.value.code == ErrorCode.TIKTOK_FETCH_FAILED
     assert exc_info.value.status_code == 502
+    assert list(tmp_path.glob(f"{tid}.raw*")) == []
+
+
+@pytest.mark.parametrize(
+    ("stderr_bytes", "expected_snippet"),
+    [
+        (
+            b"ERROR: Unsupported URL: https://www.tiktok.com/@user/photo/7687025050498632978",
+            "foto/slideshow",
+        ),
+        (
+            b"ERROR: [TikTok] 7699546827682532628: Requested format is not available.",
+            "Iklan/TikTok Shop",
+        ),
+    ],
+)
+async def test_download_tiktok_photo_and_ad_format_errors_return_422(
+    tmp_path: Path,
+    monkeypatch,
+    stderr_bytes: bytes,
+    expected_snippet: str,
+) -> None:
+    tid = "sf_bbbbccccddddeeeeffff000011112222"
+
+    class _FailProc:
+        def __init__(self, out_file: Path) -> None:
+            self.returncode = 1
+            self._out_file = out_file
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            self._out_file.write_bytes(b"corrupt")
+            return b"", stderr_bytes
+
+    async def _fake_exec(*cmd, **_kwargs):
+        out_idx = list(cmd).index("-o") + 1
+        return _FailProc(Path(cmd[out_idx]))
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+
+    with pytest.raises(AppError) as exc_info:
+        await download_tiktok_video(
+            "https://vt.tiktok.com/ZS2x9qLM7/",
+            task_id=tid,
+            cache_dir=tmp_path,
+            resolver=_public_resolver,
+        )
+
+    assert exc_info.value.code == ErrorCode.TIKTOK_FETCH_FAILED
+    assert exc_info.value.status_code == 422
+    assert expected_snippet in exc_info.value.message
     assert list(tmp_path.glob(f"{tid}.raw*")) == []
 
 

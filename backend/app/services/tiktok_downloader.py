@@ -22,7 +22,7 @@ from app.services.url_validator import DnsResolver, validate_external_url
 logger = logging.getLogger(__name__)
 
 # TikTokIE ('TikTok') handles full video URLs; TikTokVMIE ('vm.tiktok') handles vt/vm shortlinks.
-TIKTOK_ALLOWED_EXTRACTORS = "tiktok,vm.tiktok"
+TIKTOK_ALLOWED_EXTRACTORS = "TikTok,vm.tiktok"
 
 
 @dataclass(frozen=True)
@@ -56,12 +56,12 @@ def build_ytdlp_command(
         "--no-playlist",
         "--no-warnings",
         "--no-progress",
-        "--allowed-extractors",
+        "--use-extractors",
         TIKTOK_ALLOWED_EXTRACTORS,
         "--max-filesize",
         f"{max_filesize_mb}M",
         "--format",
-        "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best",
+        "b[ext=mp4][format_id!=download][vcodec!=none]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4][vcodec!=none]/bv*+ba/b[vcodec!=none]",
         "--merge-output-format",
         "mp4",
         "--print-json",
@@ -175,6 +175,22 @@ async def download_tiktok_video(
         _cleanup_partial_files(base_dir, tid)
         stderr_tail = stderr_bytes.decode("utf-8", errors="ignore").strip()[-300:]
         logger.warning("yt-dlp failed for task %s (rc=%s): %s", tid, proc.returncode, stderr_tail)
+        stderr_lower = stderr_tail.lower()
+        if "/photo/" in stderr_lower:
+            raise AppError(
+                code=ErrorCode.TIKTOK_FETCH_FAILED,
+                message="Tautan TikTok berupa foto/slideshow, bukan video.",
+                status_code=422,
+            )
+        if "requested format is not available" in stderr_lower:
+            raise AppError(
+                code=ErrorCode.TIKTOK_FETCH_FAILED,
+                message=(
+                    "Stream video dibatasi TikTok (video Iklan/TikTok Shop hanya menyediakan "
+                    "audio). Gunakan video review organik biasa."
+                ),
+                status_code=422,
+            )
         raise AppError(
             code=ErrorCode.TIKTOK_FETCH_FAILED,
             message="Failed to download TikTok video.",
