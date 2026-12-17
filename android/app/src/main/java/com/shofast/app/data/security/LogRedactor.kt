@@ -9,8 +9,8 @@ object LogRedactor {
     private val adminHeaderRegex = Regex("""(?i)(X-Admin-Bootstrap-Key\s*[:=]\s*)([^\s,;]+)""")
     private val sigQueryRegex = Regex("""(?i)([?&](?:sig|token|key)=)([^&\s]+)""")
     private val emailRegex = Regex("""\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b""")
-    private val phoneRegex = Regex("""(?<!\w)(?:\+62|62|0)8[1-9][0-9\- ]{6,13}\b""")
-    private val currencyRegex = Regex("""(?i)\bRp\.?\s?\d[\d.,]*""")
+    private val phoneRegex = Regex("""(?<!\w)(?:\+62|62|0)[\s\-]?8[1-9][0-9\- ]{6,14}\b""")
+    private val currencyRegex = Regex("""(?i)\bRp\.?\s*\d[\d.,]*""")
     private val longDigitsRegex = Regex("""\b\d{6,}\b""")
 
     private const val TRUNCATION_SUFFIX = "\n...[TRUNCATED]"
@@ -44,11 +44,8 @@ object LogRedactor {
         if (rawBytes.size <= cap) return text
 
         val suffixBytes = TRUNCATION_SUFFIX.toByteArray(Charsets.UTF_8)
-        if (cap <= suffixBytes.size) {
-            return String(rawBytes, 0, cap, Charsets.UTF_8)
-        }
-
-        val targetBodyBytes = cap - suffixBytes.size
+        val appendSuffix = cap > suffixBytes.size
+        val targetBodyBytes = if (appendSuffix) cap - suffixBytes.size else cap
         val sb = StringBuilder(text.length.coerceAtMost(cap))
         var usedBytes = 0
         var i = 0
@@ -66,7 +63,9 @@ object LogRedactor {
             usedBytes += cpBytes
             i += charCount
         }
-        sb.append(TRUNCATION_SUFFIX)
+        if (appendSuffix) {
+            sb.append(TRUNCATION_SUFFIX)
+        }
         return sb.toString()
     }
 }

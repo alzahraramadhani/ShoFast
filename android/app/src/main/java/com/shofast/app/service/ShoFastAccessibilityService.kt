@@ -126,6 +126,7 @@ class ShoFastAccessibilityService : AccessibilityService() {
         }
         connectedFlowInternal.value = false
         pendingInspectorCapture.set(false)
+        windowEventsInternal.tryEmit(Unit)
     }
 
     private fun isDebugEnabled(): Boolean = isDebugBuildOverride ?: BuildConfig.DEBUG
@@ -227,6 +228,15 @@ class ShoFastAccessibilityService : AccessibilityService() {
             }
         }
         return try {
+            // Select existing text first so ACTION_PASTE replaces previous query cleanly instead of appending
+            val existingLen = liveNode.text?.length ?: 0
+            if (existingLen > 0) {
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existingLen)
+                }
+                runCatching { liveNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) }
+            }
             clipboard.setPrimaryClip(clip)
             runCatching { liveNode.performAction(AccessibilityNodeInfo.ACTION_PASTE) }
                 .getOrDefault(false)

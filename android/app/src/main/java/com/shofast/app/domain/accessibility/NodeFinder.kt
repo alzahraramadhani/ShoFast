@@ -42,53 +42,70 @@ object NodeFinder {
             !isOwnOverlayNode(node) &&
                 (!requireVisible || node.isVisibleToUser) &&
                 node.isEnabled &&
-                !isBlockedCommissionNode(node)
+                !isBlockedCommissionNode(node) &&
+                (!spec.excludeChecked || !(node.isCheckable && node.isChecked)) &&
+                !matchesExcludedText(node, spec.excludeTextSubstrings)
+        }
+
+        fun toValidMatch(node: UiNodeSnapshot): MatchedNode? {
+            val target = resolveActionTarget(node, parentMap, spec.preferEditable)
+            if (spec.requireClickableTarget && !target.isClickable) return null
+            if (spec.excludeChecked && target.isCheckable && target.isChecked) return null
+            return MatchedNode(node, target)
         }
 
         // Priority 1a: Exact case-insensitive text or contentDescription match
         if (spec.textOrDescCandidates.isNotEmpty()) {
-            val exactMatch = candidates.firstOrNull { node ->
-                matchesAnyTextOrDesc(node, spec.textOrDescCandidates, exactOnly = true)
+            val exactMatch = candidates.firstNotNullOfOrNull { node ->
+                if (matchesAnyTextOrDesc(node, spec.textOrDescCandidates, exactOnly = true, maxTextLength = spec.maxTextLength)) {
+                    toValidMatch(node)
+                } else {
+                    null
+                }
             }
-            if (exactMatch != null) {
-                return MatchedNode(exactMatch, resolveActionTarget(exactMatch, parentMap, spec.preferEditable))
-            }
+            if (exactMatch != null) return exactMatch
 
-            // Priority 1b: Contains case-insensitive text or contentDescription match
-            val containsMatch = candidates.firstOrNull { node ->
-                matchesAnyTextOrDesc(node, spec.textOrDescCandidates, exactOnly = false)
-            }
-            if (containsMatch != null) {
-                return MatchedNode(containsMatch, resolveActionTarget(containsMatch, parentMap, spec.preferEditable))
+            // Priority 1b: Word-boundary contains match (disabled when exactTextMatchOnly = true;
+            // never matches single-char/symbol tokens like "+" or "×" inside unrelated labels)
+            if (!spec.exactTextMatchOnly) {
+                val containsMatch = candidates.firstNotNullOfOrNull { node ->
+                    if (matchesAnyTextOrDesc(node, spec.textOrDescCandidates, exactOnly = false, maxTextLength = spec.maxTextLength)) {
+                        toValidMatch(node)
+                    } else {
+                        null
+                    }
+                }
+                if (containsMatch != null) return containsMatch
             }
         }
 
         // Priority 2: ViewId resource name suffix/contains match
         if (spec.viewIdHints.isNotEmpty()) {
-            val idMatch = candidates.firstOrNull { node ->
+            val idMatch = candidates.firstNotNullOfOrNull { node ->
                 val resId = node.viewIdResourceName?.lowercase().orEmpty()
-                resId.isNotEmpty() && spec.viewIdHints.any { hint ->
-                    resId.endsWith("/$hint") || resId.contains(hint, ignoreCase = true)
+                if (resId.isNotEmpty() && spec.viewIdHints.any { hint ->
+                        resId.endsWith("/$hint") || resId.contains(hint, ignoreCase = true)
+                    }
+                ) {
+                    toValidMatch(node)
+                } else {
+                    null
                 }
             }
-            if (idMatch != null) {
-                return MatchedNode(idMatch, resolveActionTarget(idMatch, parentMap, spec.preferEditable))
-            }
+            if (idMatch != null) return idMatch
         }
 
         // Priority 3: ClassName / editable fallback
         if (spec.classNameHints.isNotEmpty()) {
-            val classMatch = candidates.firstOrNull { node ->
+            val classMatch = candidates.firstNotNullOfOrNull { node ->
                 val matchesClass = spec.classNameHints.any { hint ->
                     node.className.endsWith(hint, ignoreCase = true) ||
                         node.className.equals(hint, ignoreCase = true)
                 }
                 val matchesEditable = !spec.preferEditable || node.isEditTextLike
-                matchesClass && matchesEditable
+                if (matchesClass && matchesEditable) toValidMatch(node) else null
             }
-            if (classMatch != null) {
-                return MatchedNode(classMatch, resolveActionTarget(classMatch, parentMap, spec.preferEditable))
-            }
+            if (classMatch != null) return classMatch
         }
 
         return null
@@ -240,7 +257,11 @@ object NodeFinder {
                 !node.text.isNullOrBlank() -> node.text.replace('\n', ' ').trim()
                 else -> null
             }
-            val safeDesc = node.contentDescription?.replace('\n', ' ')?.trim()?.takeIf { it.isNotEmpty() }
+            val safeDesc = if (node.isPassword) {
+                null
+            } else {
+                node.contentDescription?.replace('\n', ' ')?.trim()?.takeIf { it.isNotEmpty() }
+            }
             val safeHint = node.hintText?.replace('\n', ' ')?.trim()?.takeIf { it.isNotEmpty() }
 
             val flags = buildList {
@@ -310,25 +331,63 @@ object NodeFinder {
             label.equals("Galeri", ignoreCase = true)
     }
 
-    private fun matchesAnyTextOrDesc(
+    private fun matchesExcludedText(
         node: UiNodeSnapshot,
-        needles: List<String>,
-        exactOnly: Boolean,
+        excludedSubstrings: List<String>,
     ): Boolean {
+        if (excludedSubstrings.isEmpty()) return false
         val values = listOfNotNull(
             node.text?.trim()?.takeIf { it.isNotEmpty() },
             node.contentDescription?.trim()?.takeIf { it.isNotEmpty() },
         )
         if (values.isEmpty()) return false
         return values.any { value ->
+            excludedSubstrings.any { blocked -> value.contains(blocked, ignoreCase = true) }
+        }
+    }
+
+    private fun matchesAnyTextOrDesc(
+        node: UiNodeSnapshot,
+        needles: List<String>,
+        exactOnly: Boolean,
+        maxTextLength: Int = Int.MAX_VALUE,
+    ): Boolean {
+        val values = listOfNotNull(
+            node.text?.trim()?.takeIf { it.isNotEmpty() && it.length <= maxTextLength },
+            node.contentDescription?.trim()?.takeIf { it.isNotEmpty() && it.length <= maxTextLength },
+        )
+        if (values.isEmpty()) return false
+        return values.any { value ->
             needles.any { needle ->
+                val trimmedNeedle = needle.trim()
+                if (trimmedNeedle.isEmpty()) return@any false
                 if (exactOnly) {
-                    value.equals(needle, ignoreCase = true)
+                    value.equals(trimmedNeedle, ignoreCase = true)
                 } else {
-                    value.contains(needle, ignoreCase = true)
+                    // Never allow single-character or non-alphanumeric symbol tokens ("+", "✕", "×")
+                    // to match via substring; require word boundaries for partial matches.
+                    if (trimmedNeedle.length < 3 || !trimmedNeedle.any { it.isLetterOrDigit() }) {
+                        false
+                    } else {
+                        containsWholeWordOrPhrase(value, trimmedNeedle)
+                    }
                 }
             }
         }
+    }
+
+    private fun containsWholeWordOrPhrase(haystack: String, needle: String): Boolean {
+        var searchFrom = 0
+        while (searchFrom <= haystack.length - needle.length) {
+            val idx = haystack.indexOf(needle, startIndex = searchFrom, ignoreCase = true)
+            if (idx < 0) return false
+            val startBoundaryOk = idx == 0 || !haystack[idx - 1].isLetterOrDigit()
+            val endIdx = idx + needle.length
+            val endBoundaryOk = endIdx == haystack.length || !haystack[endIdx].isLetterOrDigit()
+            if (startBoundaryOk && endBoundaryOk) return true
+            searchFrom = idx + 1
+        }
+        return false
     }
 
     private fun resolveActionTarget(

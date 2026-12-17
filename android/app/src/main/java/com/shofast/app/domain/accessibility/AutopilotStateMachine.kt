@@ -12,7 +12,11 @@ import com.shofast.app.domain.autopilot.ExactAlarmScheduler
 import com.shofast.app.domain.autopilot.OverlayCountdownManager
 import com.shofast.app.domain.autopilot.StateMachineExecutionResult
 import com.shofast.app.service.ShoFastAccessibilityService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import java.io.File
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
@@ -187,6 +191,29 @@ class AutopilotStateMachine internal constructor(
         return snapshot
     }
 
+    private suspend fun humanDelayAndCheckCaptcha(
+        minMs: Long = Humanizer.DEFAULT_MIN_DELAY_MS,
+        maxMs: Long = Humanizer.DEFAULT_MAX_DELAY_MS,
+    ) {
+        humanizer.humanDelay(minMs = minMs, maxMs = maxMs)
+        inspectSnapshotOrAbort()
+    }
+
+    private suspend fun safeClickNode(target: UiNodeSnapshot): Boolean {
+        inspectSnapshotOrAbort()
+        return bridge.clickNode(target)
+    }
+
+    private suspend fun safeSetTextOnNode(target: UiNodeSnapshot, text: String): Boolean {
+        inspectSnapshotOrAbort()
+        return bridge.setTextOnNode(target, text)
+    }
+
+    private fun safePerformBack(): Boolean {
+        inspectSnapshotOrAbort()
+        return bridge.performBack()
+    }
+
     internal sealed interface State5Outcome {
         data class Attached(val attachedCount: Int) : State5Outcome
         data class Failure(val result: StateMachineExecutionResult) : State5Outcome
@@ -206,6 +233,7 @@ class AutopilotStateMachine internal constructor(
             var dismissedPopupCount = 0
 
             while (true) {
+                yield()
                 val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null || snapshot.packageName != ShopeeSelectorRegistry.SHOPEE_PACKAGE_NAME) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
@@ -221,9 +249,12 @@ class AutopilotStateMachine internal constructor(
                 if (dismissedPopupCount < MAX_PROMO_POPUP_DISMISSALS) {
                     val popupClose = NodeFinder.findFirst(snapshot, ShopeeSelectorRegistry.PROMO_POPUP_DISMISS)
                     if (popupClose != null) {
-                        humanizer.humanDelay()
-                        bridge.clickNode(popupClose.actionTarget)
+                        humanDelayAndCheckCaptcha()
+                        safeClickNode(popupClose.actionTarget)
                         dismissedPopupCount++
+                        // Reset tap flags in case a late popup intercepted a previous tap
+                        tappedVideoTab = false
+                        tappedCreateButton = false
                         bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
                         continue
                     }
@@ -233,8 +264,8 @@ class AutopilotStateMachine internal constructor(
                 if (!tappedCreateButton) {
                     val createBtn = NodeFinder.findFirst(snapshot, ShopeeSelectorRegistry.VIDEO_CREATE_BUTTON)
                     if (createBtn != null) {
-                        humanizer.humanDelay()
-                        if (bridge.clickNode(createBtn.actionTarget)) {
+                        humanDelayAndCheckCaptcha()
+                        if (safeClickNode(createBtn.actionTarget)) {
                             tappedCreateButton = true
                         }
                         bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
@@ -246,8 +277,8 @@ class AutopilotStateMachine internal constructor(
                 if (!tappedVideoTab) {
                     val videoTab = NodeFinder.findFirst(snapshot, ShopeeSelectorRegistry.HOME_VIDEO_TAB)
                     if (videoTab != null) {
-                        humanizer.humanDelay()
-                        if (bridge.clickNode(videoTab.actionTarget)) {
+                        humanDelayAndCheckCaptcha()
+                        if (safeClickNode(videoTab.actionTarget)) {
                             tappedVideoTab = true
                         }
                         bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
@@ -295,14 +326,15 @@ class AutopilotStateMachine internal constructor(
 
         // Publish Just-in-Time (IS_PENDING = 1 -> 0 + 3s settle delay) BEFORE opening Shopee Gallery
         // so DATE_ADDED/DATE_MODIFIED guarantees position #1 (top-left) on Android 11–14.
-        val publishError = runCatching {
+        try {
             mediaStoreHelper.publishJustInTimeToMediaStore(
                 queueId = queueId,
                 stagingFile = stagingFile,
                 settleDelayMs = timeouts.jitSettleDelayMs,
             )
-        }.exceptionOrNull()
-        if (publishError != null) {
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (publishError: Exception) {
             return StateMachineExecutionResult.TransientFailure(
                 stepName = STEP_STATE_2_PICK_GALLERY_VIDEO,
                 reason = "Gagal publikasi JIT MediaStore: ${publishError.message ?: "IO error"}",
@@ -315,6 +347,7 @@ class AutopilotStateMachine internal constructor(
             var selectedVideoTile = false
 
             while (true) {
+                yield()
                 val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
@@ -330,8 +363,8 @@ class AutopilotStateMachine internal constructor(
                 if (!openedGallery) {
                     val galleryBtn = NodeFinder.findFirst(snapshot, ShopeeSelectorRegistry.CAMERA_GALLERY_BUTTON)
                     if (galleryBtn != null) {
-                        humanizer.humanDelay()
-                        if (bridge.clickNode(galleryBtn.actionTarget)) {
+                        humanDelayAndCheckCaptcha()
+                        if (safeClickNode(galleryBtn.actionTarget)) {
                             openedGallery = true
                         }
                         bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
@@ -346,25 +379,33 @@ class AutopilotStateMachine internal constructor(
                     }
                 }
 
-                // Step 2b: Optional Video filter tab inside gallery picker
+                // Step 2b: Optional Video filter tab inside gallery picker.
+                // Wait until either the Video tab OR the gallery grid itself has rendered so we
+                // never skip the Video tab while the gallery screen is still animating open.
                 if (!tappedVideoTab && !selectedVideoTile) {
                     val videoTab = NodeFinder.findFirst(snapshot, ShopeeSelectorRegistry.GALLERY_VIDEO_TAB)
                     if (videoTab != null) {
-                        humanizer.humanDelay()
-                        bridge.clickNode(videoTab.actionTarget)
-                        tappedVideoTab = true
+                        humanDelayAndCheckCaptcha()
+                        if (safeClickNode(videoTab.actionTarget)) {
+                            tappedVideoTab = true
+                        }
                         bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
                         continue
                     }
-                    tappedVideoTab = true
+                    if (NodeFinder.findTopLeftGalleryVideoItem(snapshot) != null) {
+                        tappedVideoTab = true
+                    } else {
+                        bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
+                        continue
+                    }
                 }
 
                 // Step 2c: Select top-left (index 0) video tile
                 if (!selectedVideoTile) {
                     val topLeftVideo = NodeFinder.findTopLeftGalleryVideoItem(snapshot)
                     if (topLeftVideo != null) {
-                        humanizer.humanDelay()
-                        if (bridge.clickNode(topLeftVideo)) {
+                        humanDelayAndCheckCaptcha()
+                        if (safeClickNode(topLeftVideo)) {
                             selectedVideoTile = true
                         }
                         bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
@@ -376,8 +417,8 @@ class AutopilotStateMachine internal constructor(
                 if (selectedVideoTile) {
                     val nextBtn = NodeFinder.findFirst(snapshot, ShopeeSelectorRegistry.EDITOR_NEXT_BUTTON)
                     if (nextBtn != null) {
-                        humanizer.humanDelay()
-                        if (bridge.clickNode(nextBtn.actionTarget)) {
+                        humanDelayAndCheckCaptcha()
+                        if (safeClickNode(nextBtn.actionTarget)) {
                             return@withTimeoutOrNull true
                         }
                     }
@@ -402,6 +443,7 @@ class AutopilotStateMachine internal constructor(
     internal suspend fun runState3VideoEditor(): StateMachineExecutionResult? {
         val completed = withTimeoutOrNull(timeouts.state3VideoEditorMs) {
             while (true) {
+                yield()
                 val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
@@ -418,8 +460,8 @@ class AutopilotStateMachine internal constructor(
                 // Keep Suara Asli untouched — tap Lanjutkan / Berikutnya directly
                 val nextBtn = NodeFinder.findFirst(snapshot, ShopeeSelectorRegistry.EDITOR_NEXT_BUTTON)
                 if (nextBtn != null) {
-                    humanizer.humanDelay()
-                    if (bridge.clickNode(nextBtn.actionTarget)) {
+                    humanDelayAndCheckCaptcha()
+                    if (safeClickNode(nextBtn.actionTarget)) {
                         return@withTimeoutOrNull true
                     }
                 }
@@ -445,6 +487,7 @@ class AutopilotStateMachine internal constructor(
             var captionApplied = false
 
             while (true) {
+                yield()
                 val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
@@ -454,24 +497,24 @@ class AutopilotStateMachine internal constructor(
                 if (!captionApplied) {
                     val captionField = NodeFinder.findEditableInput(snapshot, ShopeeSelectorRegistry.CAPTION_INPUT_FIELD)
                     if (captionField != null) {
-                        humanizer.humanDelay()
+                        humanDelayAndCheckCaptcha()
                         val ok = if (captionPayload.isEmpty()) {
                             true
                         } else {
-                            bridge.setTextOnNode(captionField, captionPayload)
+                            safeSetTextOnNode(captionField, captionPayload)
                         }
                         if (ok) {
                             captionApplied = true
-                            humanizer.humanDelay()
+                            humanDelayAndCheckCaptcha()
                             // Dismiss soft keyboard if Add Product / Posting buttons are hidden behind IME
                             val postSnapshot = inspectSnapshotOrAbort()
                             val bottomActionsVisible = postSnapshot != null && (
                                 NodeFinder.findFirst(postSnapshot, ShopeeSelectorRegistry.ADD_PRODUCT_ENTRY_BUTTON) != null ||
                                     NodeFinder.findFirst(postSnapshot, ShopeeSelectorRegistry.FINAL_POST_BUTTON) != null
                                 )
-                            if (!bottomActionsVisible) {
-                                bridge.performBack()
-                                humanizer.humanDelay(minMs = 900L, maxMs = 1_500L)
+                            if (postSnapshot != null && !bottomActionsVisible) {
+                                safePerformBack()
+                                humanDelayAndCheckCaptcha()
                             }
                             return@withTimeoutOrNull true
                         }
@@ -511,6 +554,7 @@ class AutopilotStateMachine internal constructor(
         val pickerLoaded = withTimeoutOrNull(timeouts.state5OpenPickerMs) {
             var tappedEntry = false
             while (true) {
+                yield()
                 val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
@@ -527,8 +571,8 @@ class AutopilotStateMachine internal constructor(
                 if (!tappedEntry) {
                     val addBtn = NodeFinder.findFirst(snapshot, ShopeeSelectorRegistry.ADD_PRODUCT_ENTRY_BUTTON)
                     if (addBtn != null) {
-                        humanizer.humanDelay()
-                        if (bridge.clickNode(addBtn.actionTarget)) {
+                        humanDelayAndCheckCaptcha()
+                        if (safeClickNode(addBtn.actionTarget)) {
                             tappedEntry = true
                         }
                         bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
@@ -557,37 +601,55 @@ class AutopilotStateMachine internal constructor(
 
         for ((index, product) in products.withIndex()) {
             val queries = buildProductSearchQueries(product)
+            if (queries.isEmpty()) {
+                runCatching {
+                    repository.recordLocalLogOfflineFirst(
+                        stepName = STEP_STATE_5_PRODUCT_SKIPPED,
+                        status = "warning",
+                        message = "Produk #${index + 1}/${products.size} tidak memiliki URL atau nama produk valid untuk Video #$sequenceNumber — dilewati.",
+                        queueItemId = queueId,
+                    )
+                }
+                continue
+            }
+
             var productAttached = false
-            var productUiTimedOut = false
 
             val outcome = withTimeoutOrNull(timeouts.state5PerProductMs) {
                 var hadCleanSearchAttempt = false
                 for (query in queries) {
-                    val preSearchSnap = inspectSnapshotOrAbort() ?: continue
-                    val searchInput = NodeFinder.findEditableInput(
-                        preSearchSnap,
-                        ShopeeSelectorRegistry.PRODUCT_SEARCH_INPUT,
-                    )
-                    if (searchInput == null) {
-                        bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
-                        continue
+                    // Wait cleanly inside the 30s per-product watchdog for the search EditText to be ready
+                    var searchInput: UiNodeSnapshot? = null
+                    while (searchInput == null) {
+                        yield()
+                        val preSearchSnap = inspectSnapshotOrAbort()
+                        if (preSearchSnap != null) {
+                            searchInput = NodeFinder.findEditableInput(
+                                preSearchSnap,
+                                ShopeeSelectorRegistry.PRODUCT_SEARCH_INPUT,
+                            )
+                        }
+                        if (searchInput == null) {
+                            bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
+                        }
                     }
 
-                    humanizer.humanDelay()
-                    val textEntered = bridge.setTextOnNode(searchInput, query)
+                    humanDelayAndCheckCaptcha()
+                    val textEntered = safeSetTextOnNode(searchInput, query)
                     if (!textEntered) continue
 
-                    // Tap submit button if present on this Shopee version
+                    // Tap submit button if present on this Shopee version (humanized + Captcha-guarded)
                     val afterTextSnap = inspectSnapshotOrAbort()
                     if (afterTextSnap != null) {
                         val submitBtn = NodeFinder.findFirst(afterTextSnap, ShopeeSelectorRegistry.PRODUCT_SEARCH_SUBMIT)
                         if (submitBtn != null && submitBtn.actionTarget.nodePath != searchInput.nodePath) {
-                            bridge.clickNode(submitBtn.actionTarget)
+                            humanDelayAndCheckCaptcha()
+                            safeClickNode(submitBtn.actionTarget)
                         }
                     }
 
                     // Wait 2.5–3.5s humanized delay for Shopee search results to load
-                    humanizer.humanDelay(
+                    humanDelayAndCheckCaptcha(
                         minMs = timeouts.state5SearchResultMinDelayMs,
                         maxMs = timeouts.state5SearchResultMaxDelayMs,
                     )
@@ -599,8 +661,8 @@ class AutopilotStateMachine internal constructor(
                         ShopeeSelectorRegistry.PRODUCT_ADD_RESULT_BUTTON,
                     )
                     if (addResultBtn != null && addResultBtn.actionTarget.nodePath != searchInput.nodePath) {
-                        humanizer.humanDelay()
-                        if (bridge.clickNode(addResultBtn.actionTarget)) {
+                        humanDelayAndCheckCaptcha()
+                        if (safeClickNode(addResultBtn.actionTarget)) {
                             productAttached = true
                             break
                         }
@@ -610,7 +672,6 @@ class AutopilotStateMachine internal constructor(
             }
 
             if (outcome == null || (!productAttached && outcome == false)) {
-                productUiTimedOut = true
                 uiTimeoutCount++
             }
 
@@ -631,14 +692,14 @@ class AutopilotStateMachine internal constructor(
         }
 
         // Zero-product abort policy:
-        // - If search UI/network timed out on ALL products -> TransientFailure (eligible for retry)
-        // - If search UI loaded cleanly & 0/N products attached -> ZeroProductsAborted (NO auto-retry!)
+        // - If search UI/network timed out on any product and 0 attached -> TransientFailure (eligible for retry)
+        // - If search UI loaded cleanly for all searchable products & 0/N attached -> ZeroProductsAborted (NO auto-retry!)
         if (attachedCount == 0) {
-            return if (uiTimeoutCount == products.size) {
+            return if (uiTimeoutCount > 0) {
                 State5Outcome.Failure(
                     buildWatchdogFailure(
                         stepName = STEP_STATE_5_ATTACH_PRODUCTS,
-                        reason = "Timeout jaringan/UI Shopee saat mencari seluruh (${products.size}) produk Video #$sequenceNumber.",
+                        reason = "Timeout jaringan/UI Shopee saat mencari produk ($uiTimeoutCount/${products.size} timeout) Video #$sequenceNumber.",
                     ),
                 )
             } else {
@@ -654,6 +715,7 @@ class AutopilotStateMachine internal constructor(
         // At least 1 product attached -> confirm selection (Selesai / Simpan) and return to Post Details
         val confirmed = withTimeoutOrNull(timeouts.state5OpenPickerMs) {
             while (true) {
+                yield()
                 val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
@@ -666,8 +728,8 @@ class AutopilotStateMachine internal constructor(
                 }
                 val doneBtn = NodeFinder.findFirst(snapshot, ShopeeSelectorRegistry.PRODUCT_PICKER_DONE_BUTTON)
                 if (doneBtn != null) {
-                    humanizer.humanDelay()
-                    if (bridge.clickNode(doneBtn.actionTarget)) {
+                    humanDelayAndCheckCaptcha()
+                    if (safeClickNode(doneBtn.actionTarget)) {
                         bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
                         return@withTimeoutOrNull true
                     }
@@ -693,6 +755,7 @@ class AutopilotStateMachine internal constructor(
     internal suspend fun runState6PrePostSafetyCheck(): StateMachineExecutionResult? {
         val completed = withTimeoutOrNull(timeouts.state6SafetyCheckMs) {
             while (true) {
+                yield()
                 val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
@@ -705,8 +768,8 @@ class AutopilotStateMachine internal constructor(
                 }
 
                 for (toggle in checkedSocialToggles) {
-                    humanizer.humanDelay()
-                    bridge.clickNode(toggle)
+                    humanDelayAndCheckCaptcha()
+                    safeClickNode(toggle)
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
                 }
             }
@@ -735,6 +798,7 @@ class AutopilotStateMachine internal constructor(
             var tappedPost = false
 
             while (true) {
+                yield()
                 val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
@@ -744,8 +808,8 @@ class AutopilotStateMachine internal constructor(
                 if (!tappedPost) {
                     val postBtn = NodeFinder.findFirst(snapshot, ShopeeSelectorRegistry.FINAL_POST_BUTTON)
                     if (postBtn != null) {
-                        humanizer.humanDelay()
-                        if (bridge.clickNode(postBtn.actionTarget)) {
+                        humanDelayAndCheckCaptcha()
+                        if (safeClickNode(postBtn.actionTarget)) {
                             tappedPost = true
                         }
                         bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
@@ -770,50 +834,53 @@ class AutopilotStateMachine internal constructor(
             )
         }
 
-        // Upload verified! Update Room offline-first -> completed, cleanup files, cancel alarm, exit Shopee
-        val postedAtUtc = CanonicalTimestamp.formatUtc(clockProvider())
-        repository.updateQueueStatusOfflineFirst(
-            queueId = item.id,
-            newStatus = "completed",
-            postedAtIso = postedAtUtc,
-            errorMessage = null,
-        )
-        runCatching { exactAlarmScheduler?.cancelAlarm(item.id) }
-
-        val settings = runCatching { deviceSettingsDao?.getSettings(item.targetDeviceId) }.getOrNull()
-        val cleanupAfterPost = settings?.cleanupAfterPost ?: true
-        runCatching {
-            if (cleanupAfterPost) {
-                mediaStoreHelper.deletePublishedAndStagingFiles(
-                    queueId = item.id,
-                    localFilePath = item.localFilePath,
-                    localThumbnailPath = item.localThumbnailPath,
-                    deleteThumbnail = false,
-                )
-            } else {
-                mediaStoreHelper.deletePublishedMediaOnly(item.id)
-            }
-        }
-
-        runCatching {
-            repository.recordLocalLogOfflineFirst(
-                stepName = STEP_STATE_7_COMPLETED,
-                status = "success",
-                message = "Video #${item.sequenceNumber} berhasil diposting ke Shopee Video " +
-                    "($attachedProductsCount/$totalProductsCount produk tersemat).",
-                queueItemId = item.id,
-            )
-        }
-
-        runCatching {
-            preDownloadScheduler?.enqueueImmediateSyncAndPreDownload(
+        // Upload verified! Commit 'completed', cancel alarm, cleanup MP4s, log & exit atomically
+        // inside NonCancellable so a late [STOP] tap at the finish line cannot leave partial state.
+        withContext(NonCancellable) {
+            val postedAtUtc = CanonicalTimestamp.formatUtc(clockProvider())
+            repository.updateQueueStatusOfflineFirst(
                 queueId = item.id,
-                expedited = false,
-                reason = "upload_completed",
+                newStatus = "completed",
+                postedAtIso = postedAtUtc,
+                errorMessage = null,
             )
-        }
+            runCatching { exactAlarmScheduler?.cancelAlarm(item.id) }
 
-        runCatching { bridge.performHome() }
+            val settings = runCatching { deviceSettingsDao?.getSettings(item.targetDeviceId) }.getOrNull()
+            val cleanupAfterPost = settings?.cleanupAfterPost ?: true
+            runCatching {
+                if (cleanupAfterPost) {
+                    mediaStoreHelper.deletePublishedAndStagingFiles(
+                        queueId = item.id,
+                        localFilePath = item.localFilePath,
+                        localThumbnailPath = item.localThumbnailPath,
+                        deleteThumbnail = false,
+                    )
+                } else {
+                    mediaStoreHelper.deletePublishedMediaOnly(item.id)
+                }
+            }
+
+            runCatching {
+                repository.recordLocalLogOfflineFirst(
+                    stepName = STEP_STATE_7_COMPLETED,
+                    status = "success",
+                    message = "Video #${item.sequenceNumber} berhasil diposting ke Shopee Video " +
+                        "($attachedProductsCount/$totalProductsCount produk tersemat).",
+                    queueItemId = item.id,
+                )
+            }
+
+            runCatching {
+                preDownloadScheduler?.enqueueImmediateSyncAndPreDownload(
+                    queueId = item.id,
+                    expedited = false,
+                    reason = "upload_completed",
+                )
+            }
+
+            runCatching { bridge.performHome() }
+        }
 
         return StateMachineExecutionResult.Completed(
             attachedProductsCount = attachedProductsCount,

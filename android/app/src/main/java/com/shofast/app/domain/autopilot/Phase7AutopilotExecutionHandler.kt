@@ -9,6 +9,7 @@ import com.shofast.app.data.worker.PreDownloadScheduler
 import com.shofast.app.domain.scheduler.LocalRandomRescheduler
 import com.shofast.app.service.AutopilotForegroundService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -17,6 +18,7 @@ import java.security.SecureRandom
 import java.time.Instant
 import java.util.Random
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -179,7 +181,7 @@ class Phase7AutopilotExecutionHandler internal constructor(
 
         try {
             coroutineScope {
-                var executionJob: kotlinx.coroutines.Deferred<StateMachineExecutionResult>? = null
+                val executionJobRef = AtomicReference<Deferred<StateMachineExecutionResult>?>(null)
 
                 val hudShown = overlayManager.showMiniHud(
                     sequenceNumber = item.sequenceNumber,
@@ -188,7 +190,7 @@ class Phase7AutopilotExecutionHandler internal constructor(
                     initialLabel = "Menyiapkan Shopee...",
                     onEmergencyStop = {
                         if (stopTriggered.compareAndSet(false, true)) {
-                            executionJob?.cancel(CancellationException(STOP_CANCELLATION_REASON))
+                            executionJobRef.get()?.cancel(CancellationException(STOP_CANCELLATION_REASON))
                         }
                     },
                 )
@@ -200,7 +202,7 @@ class Phase7AutopilotExecutionHandler internal constructor(
                     return@coroutineScope
                 }
 
-                executionJob = async {
+                val executionJob = async {
                     stateMachineRunner.executeUpload(
                         itemWithProducts = itemWithProducts,
                         onStepProgress = { step, total, label ->
@@ -212,8 +214,9 @@ class Phase7AutopilotExecutionHandler internal constructor(
                         },
                     )
                 }
+                executionJobRef.set(executionJob)
 
-                // Close race window if [STOP] was tapped right before executionJob was assigned
+                // Close race window if [STOP] was tapped right before executionJobRef was assigned
                 if (stopTriggered.get()) {
                     executionJob.cancel(CancellationException(STOP_CANCELLATION_REASON))
                 }
@@ -228,7 +231,8 @@ class Phase7AutopilotExecutionHandler internal constructor(
                     throw ex
                 }
 
-                if (stopTriggered.get()) {
+                // Never revert an item that already confirmed upload & marked completed in STATE_7
+                if (stopTriggered.get() && result !is StateMachineExecutionResult.Completed) {
                     handleEmergencyStopCleanup(item)
                     return@coroutineScope
                 }
@@ -402,9 +406,15 @@ class Phase7AutopilotExecutionHandler internal constructor(
             runCatching { overlayManager.dismiss() }
             // 2. Release WakeLock immediately
             runCatching { wakeLockReleaser() }
+            // Guard against [STOP] arriving at the exact STATE_7 completion boundary:
+            // never revert or log USER_ABORTED_STOP if STATE_7 already persisted 'completed'.
+            val latestStatus = runCatching { repository.getQueueItemWithProducts(item.id)?.item?.status }.getOrNull()
+            if (latestStatus == "completed") {
+                return@withContext
+            }
             // 3. Delete JIT MediaStore copy ONLY — strictly preserve app-private staging MP4!
             runCatching { mediaStoreHelper.deletePublishedMediaOnly(item.id) }
-            // 4. Revert local Room status to ready with is_immediate = 0
+            // 4. Revert local Room status to ready with is_immediate = 0 (guarded by status='processing')
             runCatching { repository.revertItemAfterEmergencyStopLocal(item.id) }
             // 5. Cancel any stale exact alarms for this item
             runCatching { exactAlarmScheduler.cancelAlarm(item.id) }

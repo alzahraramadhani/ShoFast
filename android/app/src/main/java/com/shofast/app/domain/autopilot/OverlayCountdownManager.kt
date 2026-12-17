@@ -103,6 +103,7 @@ class OverlayCountdownManager internal constructor(
     private val attachedViewRef = AtomicReference<View?>(null)
     private val hudStepTextRef = AtomicReference<TextView?>(null)
     private val hudLabelTextRef = AtomicReference<TextView?>(null)
+    private val hudSequenceNumberRef = AtomicReference<Long?>(null)
 
     fun isOverlayAttached(): Boolean = attachedViewRef.get() != null
 
@@ -207,6 +208,7 @@ class OverlayCountdownManager internal constructor(
                 attachedViewRef.set(built.root)
                 hudStepTextRef.set(built.stepBadge)
                 hudLabelTextRef.set(built.labelText)
+                hudSequenceNumberRef.set(sequenceNumber)
                 true
             } else {
                 false
@@ -225,7 +227,8 @@ class OverlayCountdownManager internal constructor(
         withContext(mainDispatcher) {
             val safeStep = step.coerceIn(1, totalSteps.coerceAtLeast(1))
             hudStepTextRef.get()?.text = "$safeStep/$totalSteps"
-            hudLabelTextRef.get()?.text = label
+            val seq = hudSequenceNumberRef.get()
+            hudLabelTextRef.get()?.text = if (seq != null) "Video #$seq • $label" else label
         }
     }
 
@@ -242,6 +245,7 @@ class OverlayCountdownManager internal constructor(
     private fun dismissInternalOnMain() {
         hudStepTextRef.set(null)
         hudLabelTextRef.set(null)
+        hudSequenceNumberRef.set(null)
         val existing = attachedViewRef.getAndSet(null)
         if (existing != null) {
             windowHost.detachView(existing)

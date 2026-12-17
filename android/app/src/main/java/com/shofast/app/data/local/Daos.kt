@@ -194,12 +194,12 @@ interface QueueDao {
     @Query(
         "UPDATE queue_items SET status = 'ready', is_immediate = 0, " +
             "claim_expires_at = NULL, updated_at = :updatedAt " +
-            "WHERE id = :queueId"
+            "WHERE id = :queueId AND status = 'processing'"
     )
     suspend fun revertProcessingToReadyAfterStop(
         queueId: String,
         updatedAt: String,
-    )
+    ): Int
 
     @Query("DELETE FROM queue_items WHERE id = :queueId")
     suspend fun deleteQueueItem(queueId: String)

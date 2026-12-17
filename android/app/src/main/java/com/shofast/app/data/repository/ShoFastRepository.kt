@@ -627,7 +627,7 @@ class ShoFastRepository @Inject constructor(
         val eventId = UUID.randomUUID().toString()
         val nowIso = CanonicalTimestamp.nowUtc()
         val redactedMsg = LogRedactor.redact(message).take(1000)
-        val redactedDump = debugNodeDump?.let { LogRedactor.redact(it).take(4096) }
+        val redactedDump = debugNodeDump?.let { LogRedactor.redactNodeDump(it, maxUtf8Bytes = 4096) }
 
         val entity = LogEntity(
             id = eventId,

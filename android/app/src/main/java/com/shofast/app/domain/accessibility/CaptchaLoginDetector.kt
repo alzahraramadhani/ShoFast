@@ -39,8 +39,8 @@ object CaptchaLoginDetector {
     )
 
     private val geserCaptchaContextPatterns: List<Regex> = listOf(
-        Regex("""(?i)\bgeser\s+(?:untuk\s+(?:verifikasi|melanjutkan|menyelesaikan|membuktikan)|puzzle|potongan|tombol|slider|ke\s+kanan)\b"""),
-        Regex("""(?i)\blengkapi\s+(?:gambar|puzzle)\b"""),
+        Regex("""(?i)\bgeser\s+(?:untuk\s+(?:verifikasi|melanjutkan|menyelesaikan|membuktikan|melengkapi)|puzzle|potongan|tombol|slider|ke\s+kanan)\b"""),
+        Regex("""(?i)\b(?:me)?lengkapi\s+(?:gambar|puzzle)\b"""),
         Regex("""(?i)\bdrag\s+(?:the\s+)?slider\b"""),
     )
 
@@ -58,7 +58,7 @@ object CaptchaLoginDetector {
     )
 
     private val loginScreenContextRegex = Regex(
-        """(?i)\b(?:kata\s+sandi|password|lupa\s+password|lupa\s+kata\s+sandi|daftar|nomor\s+handphone|no\.?\s*hp|kode\s+otp|otp|akun\s+shopee|login\s+dengan)\b""",
+        """(?i)\b(?:kata\s+sandi|password|lupa\s+password|lupa\s+kata\s+sandi|daftar|nomor\s+handphone|no\.?\s*handphone|no\.?\s*telepon|no\.?\s*hp|nama\s+pengguna|email\s*/\s*username|kode\s+otp|otp|akun\s+shopee|login\s+dengan)\b""",
     )
 
     fun detect(root: UiNodeSnapshot?): CaptchaLoginDetection? {

@@ -9,6 +9,11 @@ data class NodeSelectorSpec(
     val viewIdHints: List<String> = emptyList(),
     val classNameHints: List<String> = emptyList(),
     val preferEditable: Boolean = false,
+    val exactTextMatchOnly: Boolean = false,
+    val excludeTextSubstrings: List<String> = emptyList(),
+    val excludeChecked: Boolean = false,
+    val requireClickableTarget: Boolean = false,
+    val maxTextLength: Int = Int.MAX_VALUE,
 )
 
 /**
@@ -32,22 +37,31 @@ object ShopeeSelectorRegistry {
     val PROMO_POPUP_DISMISS = NodeSelectorSpec(
         textOrDescCandidates = listOf("Tutup", "Nanti", "Lewati", "Lain Kali", "Close", "Later", "Skip", "✕", "×"),
         viewIdHints = listOf("close_btn", "btn_close", "iv_close", "popup_close", "dismiss"),
+        exactTextMatchOnly = true,
+        requireClickableTarget = true,
+        maxTextLength = 24,
     )
 
     val HOME_VIDEO_TAB = NodeSelectorSpec(
         textOrDescCandidates = listOf("Video", "Live & Video", "Shopee Video"),
         viewIdHints = listOf("tab_video", "video_tab", "live_video_tab"),
+        maxTextLength = 32,
     )
 
     val VIDEO_CREATE_BUTTON = NodeSelectorSpec(
-        textOrDescCandidates = listOf("Buat Video", "Posting Video", "Unggah Video", "Buat", "Kamera", "+", "Create", "Upload"),
+        textOrDescCandidates = listOf("Buat Video", "Posting Video", "Unggah Video", "Buat", "Kamera", "+", "Create"),
         viewIdHints = listOf("btn_create", "ic_create", "video_create", "camera_btn", "post_video_btn"),
+        requireClickableTarget = true,
+        maxTextLength = 24,
     )
 
     // STATE 2: Gallery picker & Next button
     val CAMERA_GALLERY_BUTTON = NodeSelectorSpec(
         textOrDescCandidates = listOf("Galeri", "Unggah", "Album", "Gallery", "Upload"),
         viewIdHints = listOf("btn_gallery", "gallery_btn", "upload_btn", "iv_gallery"),
+        exactTextMatchOnly = true,
+        requireClickableTarget = true,
+        maxTextLength = 24,
     )
 
     val GALLERY_VIDEO_TAB = NodeSelectorSpec(
@@ -92,6 +106,8 @@ object ShopeeSelectorRegistry {
             "Add Products",
         ),
         viewIdHints = listOf("btn_add_product", "add_product", "product_anchor", "attach_product"),
+        requireClickableTarget = true,
+        maxTextLength = 32,
     )
 
     val PRODUCT_SEARCH_INPUT = NodeSelectorSpec(
@@ -112,11 +128,27 @@ object ShopeeSelectorRegistry {
     val PRODUCT_SEARCH_SUBMIT = NodeSelectorSpec(
         textOrDescCandidates = listOf("Cari", "Search"),
         viewIdHints = listOf("btn_search", "iv_search", "search_btn"),
+        exactTextMatchOnly = true,
+        requireClickableTarget = true,
+        maxTextLength = 24,
     )
 
     val PRODUCT_ADD_RESULT_BUTTON = NodeSelectorSpec(
         textOrDescCandidates = listOf("Tambah", "Pilih", "Tambahkan", "Add", "Select"),
         viewIdHints = listOf("btn_add_item", "product_add_btn", "btn_select_product", "cb_select"),
+        exactTextMatchOnly = true,
+        excludeTextSubstrings = listOf(
+            "Tambah Produk",
+            "Tambah Keranjang",
+            "Tambahkan Produk",
+            "Ditambahkan",
+            "Terpilih",
+            "Added",
+            "Selected",
+        ),
+        excludeChecked = true,
+        requireClickableTarget = true,
+        maxTextLength = 24,
     )
 
     val PRODUCT_PICKER_DONE_BUTTON = NodeSelectorSpec(
