@@ -59,9 +59,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -89,6 +87,7 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.shofast.app.data.local.PairedDeviceSummary
 import com.shofast.app.ui.common.ShoFastFormatters
+import com.shofast.app.ui.components.SamsungStyleTimePickerDialog
 import com.shofast.app.ui.components.TargetDevicePickerRow
 import com.shofast.app.ui.theme.ShoFastColors
 import com.shofast.app.ui.theme.ShoFastShapeTokens
@@ -264,48 +263,15 @@ fun StudioScreen(
     }
 
     if (showTimePicker) {
-        val timePickerState = rememberTimePickerState(
+        SamsungStyleTimePickerDialog(
+            title = "Pilih Jam Posting (WIB)",
             initialHour = state.scheduledAtWib.hour,
             initialMinute = state.scheduledAtWib.minute,
-            is24Hour = true,
-        )
-        AlertDialog(
-            onDismissRequest = { showTimePicker = false },
-            containerColor = ShoFastColors.SurfaceWhite,
-            title = {
-                Text(
-                    text = "Pilih Jam Posting (WIB)",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = ShoFastColors.TextPrimary,
-                )
-            },
-            text = {
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    TimePicker(state = timePickerState)
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.onScheduleTimeSelected(timePickerState.hour, timePickerState.minute)
-                        showTimePicker = false
-                    },
-                    shape = ShoFastShapeTokens.CtaButton,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ShoFastColors.ShoFastRed,
-                        contentColor = ShoFastColors.SurfaceWhite,
-                    ),
-                ) {
-                    Text("Simpan Jam")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showTimePicker = false }) {
-                    Text("Batal", color = ShoFastColors.TextSecondary)
-                }
+            confirmLabel = "Simpan Jam",
+            onDismiss = { showTimePicker = false },
+            onConfirm = { hour, minute ->
+                viewModel.onScheduleTimeSelected(hour, minute)
+                showTimePicker = false
             },
         )
     }

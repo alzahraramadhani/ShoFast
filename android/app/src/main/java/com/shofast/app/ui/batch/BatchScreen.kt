@@ -39,11 +39,9 @@ import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -58,8 +56,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -83,6 +79,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shofast.app.data.local.PairedDeviceSummary
 import com.shofast.app.data.remote.dto.BatchJobDetailResponseDto
 import com.shofast.app.data.remote.dto.BatchJobItemResponseDto
+import com.shofast.app.ui.components.SamsungStyleTimePickerDialog
 import com.shofast.app.ui.components.TargetDevicePickerRow
 import com.shofast.app.ui.studio.StepBadge
 import com.shofast.app.ui.theme.ShoFastColors
@@ -97,7 +94,6 @@ private enum class BatchTimeField {
     END,
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BatchScreen(
     onNavigateBack: () -> Unit,
@@ -163,56 +159,23 @@ fun BatchScreen(
     val activeField = editingTimeField
     if (activeField != null) {
         val initialTime = if (activeField == BatchTimeField.START) state.windowStart else state.windowEnd
-        val timePickerState = rememberTimePickerState(
+        SamsungStyleTimePickerDialog(
+            title = if (activeField == BatchTimeField.START) {
+                "Pilih Jam Mulai (WIB)"
+            } else {
+                "Pilih Jam Selesai (WIB)"
+            },
             initialHour = initialTime.hour,
             initialMinute = initialTime.minute,
-            is24Hour = true,
-        )
-        AlertDialog(
-            onDismissRequest = { editingTimeField = null },
-            containerColor = ShoFastColors.SurfaceWhite,
-            title = {
-                Text(
-                    text = if (activeField == BatchTimeField.START) {
-                        "Pilih Jam Mulai (WIB)"
-                    } else {
-                        "Pilih Jam Selesai (WIB)"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = ShoFastColors.TextPrimary,
-                )
-            },
-            text = {
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    TimePicker(state = timePickerState)
+            confirmLabel = "Simpan",
+            onDismiss = { editingTimeField = null },
+            onConfirm = { hour, minute ->
+                if (activeField == BatchTimeField.START) {
+                    viewModel.onWindowStartSelected(hour, minute)
+                } else {
+                    viewModel.onWindowEndSelected(hour, minute)
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (activeField == BatchTimeField.START) {
-                            viewModel.onWindowStartSelected(timePickerState.hour, timePickerState.minute)
-                        } else {
-                            viewModel.onWindowEndSelected(timePickerState.hour, timePickerState.minute)
-                        }
-                        editingTimeField = null
-                    },
-                    shape = ShoFastShapeTokens.CtaButton,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ShoFastColors.ShoFastRed,
-                        contentColor = ShoFastColors.SurfaceWhite,
-                    ),
-                ) {
-                    Text("Simpan")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingTimeField = null }) {
-                    Text("Batal", color = ShoFastColors.TextSecondary)
-                }
+                editingTimeField = null
             },
         )
     }
