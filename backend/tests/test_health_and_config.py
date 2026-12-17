@@ -100,16 +100,101 @@ def test_production_settings_reject_weak_secrets() -> None:
     with pytest.raises(ValidationError):
         Settings(
             app_env="production",
+            base_public_url="https://api.shofast.example",
             admin_bootstrap_key="short",
             media_signing_secret="short",
         )
 
     valid = Settings(
         app_env="production",
+        base_public_url="https://api.shofast.example",
         admin_bootstrap_key="a" * 32,
         media_signing_secret="b" * 32,
     )
     assert valid.app_env == "production"
+
+    tailscale_https = Settings(
+        app_env="production",
+        base_public_url="https://shofast-pc.tail1234.ts.net",
+        admin_bootstrap_key="a" * 32,
+        media_signing_secret="b" * 32,
+    )
+    assert tailscale_https.base_public_url == "https://shofast-pc.tail1234.ts.net"
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://192.168.1.10:8000",
+        "http://api.shofast.example",
+        "https://192.168.1.10:8000",
+        "https://127.0.0.1:8000",
+        "https://localhost:8000",
+        "https://10.0.0.5:8000",
+        "https://100.88.12.5:8000",
+        "https://shofast-pc.local:8000",
+        "https://user:pass@api.shofast.example",
+        "",
+    ],
+)
+def test_production_settings_reject_default_or_insecure_public_url(bad_url: str) -> None:
+    with pytest.raises(ValidationError, match="base_public_url"):
+        Settings(
+            app_env="production",
+            base_public_url=bad_url,
+            admin_bootstrap_key="a" * 32,
+            media_signing_secret="b" * 32,
+        )
+
+
+def test_production_settings_reject_default_lan_url_when_omitted() -> None:
+    with pytest.raises(ValidationError, match="base_public_url"):
+        Settings(
+            app_env="production",
+            admin_bootstrap_key="a" * 32,
+            media_signing_secret="b" * 32,
+        )
+
+
+def test_production_settings_reject_wildcard_forwarded_allow_ips() -> None:
+    with pytest.raises(ValidationError, match="forwarded_allow_ips"):
+        Settings(
+            app_env="production",
+            base_public_url="https://api.shofast.example",
+            admin_bootstrap_key="a" * 32,
+            media_signing_secret="b" * 32,
+            forwarded_allow_ips="*",
+        )
+
+    scoped = Settings(
+        app_env="production",
+        base_public_url="https://api.shofast.example",
+        admin_bootstrap_key="a" * 32,
+        media_signing_secret="b" * 32,
+        forwarded_allow_ips="172.28.0.0/24,127.0.0.1",
+    )
+    assert scoped.forwarded_allow_ips == "172.28.0.0/24,127.0.0.1"
+
+
+async def test_openapi_docs_disabled_in_production_and_enabled_in_dev(monkeypatch) -> None:
+    monkeypatch.setenv("APP_ENV", "development")
+    get_settings.cache_clear()
+    dev_app = create_app()
+    async with AsyncClient(transport=ASGITransport(app=dev_app), base_url="http://test") as client:
+        assert (await client.get("/docs")).status_code == 200
+        assert (await client.get("/redoc")).status_code == 200
+        assert (await client.get("/openapi.json")).status_code == 200
+
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("BASE_PUBLIC_URL", "https://api.shofast.example")
+    monkeypatch.setenv("ADMIN_BOOTSTRAP_KEY", "prod-bootstrap-key-0123456789abcdef")
+    monkeypatch.setenv("MEDIA_SIGNING_SECRET", "prod-signing-secret-0123456789abcdef")
+    get_settings.cache_clear()
+    prod_app = create_app()
+    async with AsyncClient(transport=ASGITransport(app=prod_app), base_url="http://test") as client:
+        assert (await client.get("/docs")).status_code == 404
+        assert (await client.get("/redoc")).status_code == 404
+        assert (await client.get("/openapi.json")).status_code == 404
 
 
 async def test_live_postgres_readiness_when_available() -> None:

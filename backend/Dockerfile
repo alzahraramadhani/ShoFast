@@ -15,7 +15,9 @@ COPY alembic.ini .
 COPY alembic ./alembic
 COPY app ./app
 
-RUN mkdir -p /tmp/shofast_cache && chown -R appuser:appgroup /app /tmp/shofast_cache
+RUN mkdir -p /tmp/shofast_cache /app/ytdlp_override \
+    && chown -R appuser:appgroup /app /tmp/shofast_cache
+ENV PYTHONPATH=/app/ytdlp_override
 USER appuser
 
 EXPOSE 8000
@@ -23,4 +25,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD curl -f http://localhost:8000/health || exit 1
 
-CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips \"${FORWARDED_ALLOW_IPS:-127.0.0.1}\""]

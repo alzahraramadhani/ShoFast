@@ -1,10 +1,35 @@
 """Application configuration loaded from environment variables and .env."""
 
+import ipaddress
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _is_non_public_production_host(hostname: str) -> bool:
+    """Return True if hostname is localhost, mDNS .local, or a non-public IP literal."""
+    host = hostname.strip().lower().rstrip(".")
+    if not host or host in {"localhost", "host.docker.internal"} or host.endswith(".local"):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_NETWORK:
+        return True
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_unspecified
+        or ip_obj.is_reserved
+        or ip_obj.is_multicast
+    )
 
 
 class Settings(BaseSettings):
@@ -19,6 +44,7 @@ class Settings(BaseSettings):
     app_env: Literal["development", "test", "production"] = "development"
     base_public_url: str = "http://192.168.1.10:8000"
     cors_allow_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    forwarded_allow_ips: str = "127.0.0.1"
 
     database_url: str = "postgresql+asyncpg://shofast:shofast@localhost:5432/shofast"
     db_pool_pre_ping: bool = True
@@ -45,7 +71,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
-        """Reject weak or placeholder secrets when running in production."""
+        """Reject weak secrets and insecure/default LAN BASE_PUBLIC_URL in production."""
         if self.app_env == "production":
             for field_name in ("admin_bootstrap_key", "media_signing_secret"):
                 val = getattr(self, field_name)
@@ -53,6 +79,30 @@ class Settings(BaseSettings):
                     raise ValueError(
                         f"{field_name} must be at least 32 characters and non-default in production"
                     )
+
+            parsed = urlparse(self.base_public_url.strip())
+            if (
+                parsed.scheme.lower() != "https"
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+                or _is_non_public_production_host(parsed.hostname)
+            ):
+                raise ValueError(
+                    "base_public_url must be a valid HTTPS public or Tailscale DNS URL in "
+                    "production (default LAN HTTP URLs like http://192.168.1.10:8000 are rejected)"
+                )
+
+            forwarded_entries = [
+                entry.strip()
+                for entry in self.forwarded_allow_ips.split(",")
+                if entry.strip()
+            ]
+            if not forwarded_entries or "*" in forwarded_entries:
+                raise ValueError(
+                    "forwarded_allow_ips must be explicitly scoped (never '*' or empty) "
+                    "in production"
+                )
         return self
 
     @property

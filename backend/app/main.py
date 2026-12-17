@@ -88,10 +88,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     """Build configured FastAPI application instance."""
     settings = get_settings()
+    is_prod = settings.app_env == "production"
     application = FastAPI(
         title="ShoFast Single API",
         version="1.0.0",
         lifespan=lifespan,
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
     )
 
     application.add_middleware(

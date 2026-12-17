@@ -272,6 +272,7 @@ async def test_security_headers_middleware_dev_and_prod(monkeypatch) -> None:
     assert r2.headers["Cache-Control"] == "public, max-age=3600"
 
     monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("BASE_PUBLIC_URL", "https://api.shofast.example")
     monkeypatch.setenv("ADMIN_BOOTSTRAP_KEY", "prod-bootstrap-key-0123456789abcdef")
     monkeypatch.setenv("MEDIA_SIGNING_SECRET", "prod-signing-secret-0123456789abcdef")
     get_settings.cache_clear()
@@ -279,6 +280,29 @@ async def test_security_headers_middleware_dev_and_prod(monkeypatch) -> None:
     async with AsyncClient(transport=ASGITransport(app=prod_app), base_url="http://test") as client:
         r3 = await client.get("/health")
     assert r3.headers["Strict-Transport-Security"] == "max-age=31536000; includeSubDomains"
+
+
+async def test_devices_pair_rate_limit_runs_before_bootstrap_auth() -> None:
+    """Brute-forcing /api/v1/devices/pair with invalid keys must hit 429 after 10 attempts."""
+    app = create_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for _ in range(10):
+            resp = await client.post(
+                "/api/v1/devices/pair",
+                headers={"X-Admin-Bootstrap-Key": "wrong-bootstrap-key-attempt-00000"},
+                json={"device_name": "Samsung A53"},
+            )
+            assert resp.status_code == 401
+            assert resp.json()["error"]["code"] == "UNAUTHORIZED"
+
+        throttled = await client.post(
+            "/api/v1/devices/pair",
+            headers={"X-Admin-Bootstrap-Key": "wrong-bootstrap-key-attempt-00000"},
+            json={"device_name": "Samsung A53"},
+        )
+    assert throttled.status_code == 429
+    assert throttled.json()["error"]["code"] == "RATE_LIMITED"
+    assert int(throttled.headers["Retry-After"]) >= 1
 
 
 async def test_sliding_window_rate_limiter_and_dependency() -> None:

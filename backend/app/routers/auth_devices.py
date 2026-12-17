@@ -34,7 +34,7 @@ router = APIRouter(prefix="/api/v1/devices", tags=["Devices"])
     "/pair",
     response_model=DevicePairResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(verify_bootstrap_key), Depends(rate_limit("devices_pair", 10, 60))],
+    dependencies=[Depends(rate_limit("devices_pair", 10, 60)), Depends(verify_bootstrap_key)],
 )
 async def pair_device(
     body: DevicePairRequest,
