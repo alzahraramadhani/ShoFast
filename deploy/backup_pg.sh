@@ -44,6 +44,7 @@ read_env_var() {
     local key="$1"
     local line
     line="$(grep -E "^[[:space:]]*${key}=" "$ENV_FILE" | tail -n 1 || true)"
+    line="${line%$'\r'}"
     line="${line#*=}"
     line="${line%\"}"
     line="${line#\"}"
@@ -72,7 +73,7 @@ echo "[$(date -u +%FT%TZ)] Starting ShoFast PostgreSQL backup..."
 
 if [ "$USE_LOCAL_POSTGRES" = true ] || [[ "$DATABASE_URL_RAW" == *"@postgres:"* ]] || [[ "$DATABASE_URL_RAW" == *"@postgres/"* ]]; then
     echo "[$(date -u +%FT%TZ)] Mode: local-postgres Docker service"
-    docker compose -f "$COMPOSE_FILE" --profile local-postgres exec -T postgres \
+    docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" --profile local-postgres exec -T postgres \
         pg_dump -U "$POSTGRES_USER_VAL" -d "$POSTGRES_DB_VAL" --no-owner --no-privileges \
         | gzip -9 > "$TMP_FILE"
 else
@@ -82,6 +83,7 @@ else
     fi
     # Normalize SQLAlchemy asyncpg driver URI to standard libpq URI for pg_dump
     PG_DUMP_URI="${DATABASE_URL_RAW/postgresql+asyncpg:\/\//postgresql://}"
+    PG_DUMP_URI="${PG_DUMP_URI/postgres+asyncpg:\/\//postgresql://}"
     echo "[$(date -u +%FT%TZ)] Mode: Managed PostgreSQL (TLS)"
 
     if command -v pg_dump >/dev/null 2>&1; then
@@ -102,7 +104,7 @@ fi
 
 mv "$TMP_FILE" "$OUT_FILE"
 chmod 600 "$OUT_FILE"
-sha256sum "$OUT_FILE" > "${OUT_FILE}.sha256"
+(cd "$BACKUP_DIR" && sha256sum "$(basename "$OUT_FILE")" > "$(basename "$OUT_FILE").sha256")
 chmod 600 "${OUT_FILE}.sha256"
 
 # Prune backups older than RETENTION_DAYS

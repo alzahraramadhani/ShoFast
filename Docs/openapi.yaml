@@ -338,7 +338,7 @@ paths:
     post:
       tags: [AI]
       operationId: generateAiCaption
-      summary: Generate unique Shopee Video caption and hashtags via Gemini 2.5 Flash
+      summary: Generate unique Shopee Video caption and hashtags via gemini-3.5-flash-lite
       security:
         - DeviceBearerAuth: []
       requestBody:
