@@ -178,6 +178,7 @@ class WakeAndOverlayExecutionTest {
     private lateinit var exactAlarmScheduler: ExactAlarmScheduler
     private lateinit var preDownloadScheduler: RecordingPreDownloadScheduler
     private lateinit var notificationHelper: AutopilotNotificationHelper
+    private lateinit var retryCoordinator: TransientRetryCoordinator
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -235,6 +236,15 @@ class WakeAndOverlayExecutionTest {
 
         alarmPlatform = RecordingAlarmPlatform()
         preDownloadScheduler = RecordingPreDownloadScheduler()
+        notificationHelper = AutopilotNotificationHelper(context)
+        retryCoordinator = TransientRetryCoordinator(
+            deviceSettingsDao = db.deviceSettingsDao(),
+            repository = repository,
+            mediaStoreHelper = mediaStoreHelper,
+            notificationHelper = notificationHelper,
+            clockProvider = { fixedNow },
+            random = Random(1L),
+        )
         exactAlarmScheduler = ExactAlarmScheduler(
             queueDao = db.queueDao(),
             deviceSettingsDao = db.deviceSettingsDao(),
@@ -245,8 +255,8 @@ class WakeAndOverlayExecutionTest {
             alarmPlatform = alarmPlatform,
             clockProvider = { fixedNow },
             activeQueueIdProvider = { null },
+            transientRetryCoordinator = retryCoordinator,
         )
-        notificationHelper = AutopilotNotificationHelper(context)
     }
 
     @After
@@ -423,6 +433,7 @@ class WakeAndOverlayExecutionTest {
             clockProvider = { fixedNow },
             random = Random(42L),
             wakeLockReleaser = {},
+            transientRetryCoordinator = retryCoordinator,
             countdownSeconds = 10,
             countdownTickMs = 10L,
         )
@@ -478,6 +489,7 @@ class WakeAndOverlayExecutionTest {
             clockProvider = { fixedNow },
             random = Random(7L),
             wakeLockReleaser = {},
+            transientRetryCoordinator = retryCoordinator,
             countdownSeconds = 10,
             countdownTickMs = 10L,
         )
@@ -558,6 +570,7 @@ class WakeAndOverlayExecutionTest {
             clockProvider = { fixedNow },
             random = Random(3L),
             wakeLockReleaser = { wakeLockReleases.incrementAndGet() },
+            transientRetryCoordinator = retryCoordinator,
             countdownSeconds = 10,
             countdownTickMs = 10L,
         )

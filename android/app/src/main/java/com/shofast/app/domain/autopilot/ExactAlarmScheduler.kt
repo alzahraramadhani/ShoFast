@@ -137,8 +137,8 @@ class ExactAlarmScheduler internal constructor(
     private val alarmPlatform: ExactAlarmPlatformAdapter,
     private val clockProvider: () -> Instant,
     private val activeQueueIdProvider: () -> String?,
+    private val transientRetryCoordinator: TransientRetryCoordinator,
     private val armedAlarmsPrefs: SharedPreferences? = null,
-    private val transientRetryCoordinator: TransientRetryCoordinator? = null,
 ) : QueueAlarmReconciler {
 
     private val armedLock = Any()
@@ -364,40 +364,17 @@ class ExactAlarmScheduler internal constructor(
         for (item in stuckItems) {
             if (item.id == activeId) continue
 
-            // Always sweep orphan JIT MediaStore copy before retrying or failing
-            runCatching { mediaStoreHelper.deletePublishedMediaOnly(item.id) }
-
-            val coordinator = transientRetryCoordinator
-            if (coordinator != null) {
-                // Unified Crash Recovery via TransientRetryCoordinator:
-                // clears is_immediate=0, retries +5m + jitter up to autoRetryMax, then marks failed
-                coordinator.handleTransientFailure(
-                    item = item,
-                    stepName = STEP_CRASH_RECOVERY,
-                    reason = "Pemulihan crash: Video #${item.sequenceNumber} terjebak di status processing >5 menit tanpa layanan aktif.",
-                    scheduleAlarm = { qId, triggerMs -> scheduleExactAlarm(qId, triggerMs) },
-                    cancelAlarm = { qId -> cancelAlarm(qId) },
-                    errorNotificationTitle = "Crash Berulang pada Video #${item.sequenceNumber}",
-                    errorNotificationMessage = "Video #${item.sequenceNumber} terjebak di processing >5 menit dan batas auto-retry tercapai. Cek tab Gagal.",
-                )
-            } else {
-                // Fallback for legacy unit tests instantiated without TransientRetryCoordinator
-                val restoredStatus = if (hasValidLocalVideoFile(item)) "ready" else "scheduled"
-                queueDao.updateScheduleLocally(
-                    queueId = item.id,
-                    newScheduledAt = item.scheduledAt,
-                    status = restoredStatus,
-                    updatedAt = CanonicalTimestamp.formatUtc(now),
-                )
-                runCatching {
-                    repository.recordLocalLogOfflineFirst(
-                        stepName = STEP_CRASH_RECOVERY,
-                        status = "warning",
-                        message = "Pemulihan crash: Video #${item.sequenceNumber} terjebak di status processing >5 menit dan dikembalikan ke '$restoredStatus'.",
-                        queueItemId = item.id,
-                    )
-                }
-            }
+            // Unified Crash Recovery via TransientRetryCoordinator:
+            // sweeps orphan JIT MediaStore copy, clears is_immediate=0, retries +5m + jitter up to autoRetryMax, then marks failed
+            transientRetryCoordinator.handleTransientFailure(
+                item = item,
+                stepName = STEP_CRASH_RECOVERY,
+                reason = "Pemulihan crash: Video #${item.sequenceNumber} terjebak di status processing >5 menit tanpa layanan aktif.",
+                scheduleAlarm = { qId, triggerMs -> scheduleExactAlarm(qId, triggerMs) },
+                cancelAlarm = { qId -> cancelAlarm(qId) },
+                errorNotificationTitle = "Crash Berulang pada Video #${item.sequenceNumber}",
+                errorNotificationMessage = "Video #${item.sequenceNumber} terjebak di processing >5 menit dan batas auto-retry tercapai. Cek tab Gagal.",
+            )
             recovered++
         }
         return recovered

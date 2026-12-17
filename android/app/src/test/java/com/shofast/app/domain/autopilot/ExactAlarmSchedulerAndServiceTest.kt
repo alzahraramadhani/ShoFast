@@ -234,6 +234,14 @@ class ExactAlarmSchedulerAndServiceTest {
         alarmPlatform = alarmPlatform,
         clockProvider = { nowInstant },
         activeQueueIdProvider = { null },
+        transientRetryCoordinator = TransientRetryCoordinator(
+            deviceSettingsDao = db.deviceSettingsDao(),
+            repository = repository,
+            mediaStoreHelper = mediaStoreHelper,
+            notificationHelper = AutopilotNotificationHelper(context),
+            clockProvider = { nowInstant },
+            random = java.util.Random(42L),
+        ),
     )
 
     @Test
@@ -274,8 +282,10 @@ class ExactAlarmSchedulerAndServiceTest {
         }
         bootReceiver.handleSystemEvent(Intent.ACTION_BOOT_COMPLETED)
 
-        // Recovered stuck item -> ready + armed
-        assertEquals("ready", db.queueDao().getQueueWithProducts("q-stuck-proc")!!.item.status)
+        // Recovered stuck item -> unified TransientRetryCoordinator (ready, retryCount=1, armed)
+        val recoveredStuck = db.queueDao().getQueueWithProducts("q-stuck-proc")!!.item
+        assertEquals("ready", recoveredStuck.status)
+        assertEquals(1, recoveredStuck.retryCount)
         assertTrue(alarmPlatform.armed.containsKey("q-future-ready"))
         assertTrue(alarmPlatform.armed.containsKey("q-future-sched"))
         assertTrue(alarmPlatform.armed.containsKey("q-stuck-proc"))

@@ -248,6 +248,7 @@ class AutopilotForegroundService : Service() {
 
             is KeyguardGateResult.TimedOutRetryScheduled,
             is KeyguardGateResult.TimedOutMaxRetriesExceeded,
+            is KeyguardGateResult.AbortedItemNoLongerEligible,
             -> false
         }
     }

@@ -36,6 +36,7 @@ import com.shofast.app.domain.autopilot.OverlayCountdownManager
 import com.shofast.app.domain.autopilot.OverlayWindowHost
 import com.shofast.app.domain.autopilot.Phase7AutopilotExecutionHandler
 import com.shofast.app.domain.autopilot.StateMachineExecutionResult
+import com.shofast.app.domain.autopilot.TransientRetryCoordinator
 import com.shofast.app.domain.scheduler.LocalRandomRescheduler
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -419,6 +420,15 @@ class AutopilotStateMachinePartBTest {
         )
         alarmPlatform = RecordingAlarmPlatform()
         preDownloadScheduler = RecordingPreDownloadScheduler()
+        notificationHelper = AutopilotNotificationHelper(context)
+        val retryCoordinator = TransientRetryCoordinator(
+            deviceSettingsDao = db.deviceSettingsDao(),
+            repository = repository,
+            mediaStoreHelper = mediaStoreHelper,
+            notificationHelper = notificationHelper,
+            clockProvider = { fixedNow },
+            random = Random(1L),
+        )
         exactAlarmScheduler = ExactAlarmScheduler(
             queueDao = db.queueDao(),
             deviceSettingsDao = db.deviceSettingsDao(),
@@ -429,8 +439,8 @@ class AutopilotStateMachinePartBTest {
             alarmPlatform = alarmPlatform,
             clockProvider = { fixedNow },
             activeQueueIdProvider = { null },
+            transientRetryCoordinator = retryCoordinator,
         )
-        notificationHelper = AutopilotNotificationHelper(context)
     }
 
     @After
@@ -619,6 +629,14 @@ class AutopilotStateMachinePartBTest {
             clockProvider = { fixedNow },
             random = Random(9L),
             wakeLockReleaser = {},
+            transientRetryCoordinator = TransientRetryCoordinator(
+                deviceSettingsDao = db.deviceSettingsDao(),
+                repository = repository,
+                mediaStoreHelper = mediaStoreHelper,
+                notificationHelper = notificationHelper,
+                clockProvider = { fixedNow },
+                random = Random(9L),
+            ),
             countdownSeconds = 10,
             countdownTickMs = 10L,
         )

@@ -23,9 +23,11 @@ import com.shofast.app.data.security.EncryptedKeyValueBackend
 import com.shofast.app.data.security.SecurePrefsManager
 import com.shofast.app.data.security.ServerUrlValidator
 import com.shofast.app.data.worker.NoOpPreDownloadScheduler
+import com.shofast.app.domain.autopilot.AutopilotNotificationHelper
 import com.shofast.app.domain.autopilot.ExactAlarmPlatformAdapter
 import com.shofast.app.domain.autopilot.ExactAlarmScheduler
 import com.shofast.app.domain.autopilot.StateMachineExecutionResult
+import com.shofast.app.domain.autopilot.TransientRetryCoordinator
 import com.shofast.app.domain.scheduler.LocalRandomRescheduler
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -651,6 +653,14 @@ class AutopilotStateMachinePartATest {
             alarmPlatform = alarmPlatform,
             clockProvider = { fixedNow.plusSeconds(600) },
             activeQueueIdProvider = { activeId },
+            transientRetryCoordinator = TransientRetryCoordinator(
+                deviceSettingsDao = db.deviceSettingsDao(),
+                repository = repo,
+                mediaStoreHelper = mediaStoreHelper,
+                notificationHelper = AutopilotNotificationHelper(context),
+                clockProvider = { fixedNow.plusSeconds(600) },
+                random = java.util.Random(1L),
+            ),
         )
         scheduler.scheduleExactAlarm(activeId, fixedNow.toEpochMilli())
         val report = scheduler.reconcileWithReport("concurrent_sse_reconcile")

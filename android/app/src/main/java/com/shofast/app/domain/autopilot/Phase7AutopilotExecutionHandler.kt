@@ -45,9 +45,9 @@ class Phase7AutopilotExecutionHandler internal constructor(
     private val clockProvider: () -> Instant,
     private val random: Random,
     private val wakeLockReleaser: () -> Unit,
+    private val transientRetryCoordinator: TransientRetryCoordinator,
     private val countdownSeconds: Int = OverlayCountdownManager.DEFAULT_COUNTDOWN_SECONDS,
     private val countdownTickMs: Long = OverlayCountdownManager.DEFAULT_TICK_INTERVAL_MS,
-    private val transientRetryCoordinator: TransientRetryCoordinator? = null,
 ) : AutopilotExecutionHandler {
 
     @Inject
@@ -323,29 +323,14 @@ class Phase7AutopilotExecutionHandler internal constructor(
         failure: StateMachineExecutionResult.TransientFailure,
     ) {
         withContext(NonCancellable) {
-            val coordinator = transientRetryCoordinator
-            if (coordinator != null) {
-                coordinator.handleTransientFailure(
-                    item = item,
-                    stepName = failure.stepName,
-                    reason = failure.reason,
-                    scheduleAlarm = { qId, triggerMs -> exactAlarmScheduler.scheduleExactAlarm(qId, triggerMs) },
-                    cancelAlarm = { qId -> exactAlarmScheduler.cancelAlarm(qId) },
-                    redactedNodeDump = failure.redactedNodeDump,
-                )
-            } else {
-                runCatching { mediaStoreHelper.deletePublishedMediaOnly(item.id) }
-                runCatching { repository.revertItemAfterEmergencyStopLocal(item.id) }
-                runCatching {
-                    repository.recordLocalLogOfflineFirst(
-                        stepName = failure.stepName,
-                        status = "warning",
-                        message = failure.reason,
-                        queueItemId = item.id,
-                        debugNodeDump = failure.redactedNodeDump,
-                    )
-                }
-            }
+            transientRetryCoordinator.handleTransientFailure(
+                item = item,
+                stepName = failure.stepName,
+                reason = failure.reason,
+                scheduleAlarm = { qId, triggerMs -> exactAlarmScheduler.scheduleExactAlarm(qId, triggerMs) },
+                cancelAlarm = { qId -> exactAlarmScheduler.cancelAlarm(qId) },
+                redactedNodeDump = failure.redactedNodeDump,
+            )
             triggerBestEffortSync(item.id, reason = "transient_retry")
         }
     }

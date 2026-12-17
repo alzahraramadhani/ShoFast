@@ -11,6 +11,7 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
+import com.shofast.app.R
 import com.shofast.app.data.local.ShoFastDatabase
 import com.shofast.app.data.remote.ShoFastApiClient
 import com.shofast.app.data.repository.ShoFastRepository
@@ -298,6 +299,25 @@ class AccessibilityHumanizerAndInspectorTest {
         )
         assertEquals("android.permission.BIND_ACCESSIBILITY_SERVICE", serviceInfo.permission)
         assertEquals("ShoFast Autopilot", serviceInfo.loadLabel(pm).toString())
+
+        // Verify AccessibilityManagerService discovery via intent-filter & meta-data config
+        @Suppress("DEPRECATION")
+        val resolvedServices = pm.queryIntentServices(
+            Intent("android.accessibilityservice.AccessibilityService").setPackage(context.packageName),
+            PackageManager.GET_META_DATA,
+        )
+        val matchedResolve = resolvedServices.firstOrNull {
+            it.serviceInfo?.name == ShoFastAccessibilityService::class.java.name
+        }
+        assertNotNull(
+            "ShoFastAccessibilityService must be discoverable via AccessibilityService intent-filter",
+            matchedResolve,
+        )
+        assertEquals(
+            "AccessibilityService meta-data must reference accessibility_service_config.xml",
+            R.xml.accessibility_service_config,
+            matchedResolve!!.serviceInfo.metaData?.getInt("android.accessibilityservice"),
+        )
 
         // 2. Verify release gating rejects inspector trigger
         val service = Robolectric.buildService(ShoFastAccessibilityService::class.java).create().get().apply {

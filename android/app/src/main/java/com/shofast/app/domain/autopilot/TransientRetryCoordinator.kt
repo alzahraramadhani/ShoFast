@@ -5,6 +5,8 @@ import com.shofast.app.data.local.DeviceSettingsDao
 import com.shofast.app.data.local.QueueEntity
 import com.shofast.app.data.media.MediaStoreHelper
 import com.shofast.app.data.repository.ShoFastRepository
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.security.SecureRandom
 import java.time.Instant
 import java.util.Random
@@ -21,6 +23,10 @@ sealed interface TransientRetryOutcome {
     data class MaxRetriesExceededFailed(
         val retryCount: Int,
         val autoRetryMax: Int,
+    ) : TransientRetryOutcome
+
+    data class SkippedAlreadyTerminal(
+        val latestStatus: String?,
     ) : TransientRetryOutcome
 }
 
@@ -72,35 +78,43 @@ class TransientRetryCoordinator internal constructor(
         redactedNodeDump: String? = null,
         errorNotificationTitle: String = "Gagal Memposting Video #${item.sequenceNumber}",
         errorNotificationMessage: String = "$reason Batas auto-retry tercapai. Cek tab Gagal di ShoFast.",
-    ): TransientRetryOutcome {
+    ): TransientRetryOutcome = withContext(NonCancellable) {
         // Sweep any orphan JIT MediaStore copy; strictly preserve app-private staging MP4
         runCatching { mediaStoreHelper.deletePublishedMediaOnly(item.id) }
 
-        val settings = runCatching { deviceSettingsDao.getSettings(item.targetDeviceId) }.getOrNull()
-        val autoRetryMax = (settings?.autoRetryMax ?: DEFAULT_AUTO_RETRY_MAX).coerceAtLeast(0)
+        // Guard against stale snapshots (e.g., item completed, cancelled, or deleted during a 10m keyguard wait)
+        val latestItem = runCatching { repository.getQueueItemWithProducts(item.id)?.item }.getOrNull()
+        if (latestItem == null || latestItem.status in TERMINAL_STATUSES) {
+            runCatching { cancelAlarm(item.id) }
+            return@withContext TransientRetryOutcome.SkippedAlreadyTerminal(latestStatus = latestItem?.status)
+        }
+
+        val effectiveRetryCount = maxOf(item.retryCount, latestItem.retryCount)
+        val settings = runCatching { deviceSettingsDao.getSettings(latestItem.targetDeviceId) }.getOrNull()
+        val autoRetryMax = (settings?.autoRetryMax ?: DEFAULT_AUTO_RETRY_MAX).coerceIn(0, MAX_AUTO_RETRY_CAP)
         val now = clockProvider()
 
-        return if (item.retryCount < autoRetryMax) {
-            val nextRetryCount = item.retryCount + 1
+        if (effectiveRetryCount < autoRetryMax) {
+            val nextRetryCount = effectiveRetryCount + 1
             val jitterSeconds = computeRetryJitterSeconds(random)
             val nextRetryAt = now.plusSeconds(RETRY_BASE_DELAY_SECONDS + jitterSeconds)
             val nextRetryUtc = CanonicalTimestamp.formatUtc(nextRetryAt)
 
             repository.scheduleTransientRetryOfflineFirst(
-                queueId = item.id,
+                queueId = latestItem.id,
                 newScheduledAtUtc = nextRetryUtc,
                 newRetryCount = nextRetryCount,
                 errorMessage = "$stepName: $reason (auto-retry $nextRetryCount/$autoRetryMax).",
             )
-            scheduleAlarm(item.id, nextRetryAt.toEpochMilli())
+            scheduleAlarm(latestItem.id, nextRetryAt.toEpochMilli())
 
             runCatching {
                 repository.recordLocalLogOfflineFirst(
                     stepName = stepName,
                     status = "warning",
-                    message = "Video #${item.sequenceNumber}: $reason — auto-retry $nextRetryCount/$autoRetryMax " +
+                    message = "Video #${latestItem.sequenceNumber}: $reason — auto-retry $nextRetryCount/$autoRetryMax " +
                         "dijadwalkan +5 menit (+${jitterSeconds}d jitter).",
-                    queueItemId = item.id,
+                    queueItemId = latestItem.id,
                     debugNodeDump = redactedNodeDump,
                 )
             }
@@ -113,30 +127,30 @@ class TransientRetryCoordinator internal constructor(
         } else {
             val failReason = "$stepName: $reason (batas auto-retry $autoRetryMax tercapai)."
             repository.updateQueueStatusOfflineFirst(
-                queueId = item.id,
+                queueId = latestItem.id,
                 newStatus = "failed",
                 errorMessage = failReason,
             )
-            cancelAlarm(item.id)
+            cancelAlarm(latestItem.id)
 
             runCatching {
                 repository.recordLocalLogOfflineFirst(
                     stepName = stepName,
                     status = "error",
-                    message = "Video #${item.sequenceNumber} gagal setelah batas auto-retry ($autoRetryMax): $reason",
-                    queueItemId = item.id,
+                    message = "Video #${latestItem.sequenceNumber} gagal setelah batas auto-retry ($autoRetryMax): $reason",
+                    queueItemId = latestItem.id,
                     debugNodeDump = redactedNodeDump,
                 )
             }
 
             notificationHelper.showAutopilotErrorNotification(
-                sequenceNumber = item.sequenceNumber,
+                sequenceNumber = latestItem.sequenceNumber,
                 title = errorNotificationTitle,
                 message = errorNotificationMessage,
             )
 
             TransientRetryOutcome.MaxRetriesExceededFailed(
-                retryCount = item.retryCount,
+                retryCount = effectiveRetryCount,
                 autoRetryMax = autoRetryMax,
             )
         }
@@ -144,9 +158,11 @@ class TransientRetryCoordinator internal constructor(
 
     companion object {
         const val DEFAULT_AUTO_RETRY_MAX = 2
+        const val MAX_AUTO_RETRY_CAP = 5
         const val RETRY_BASE_DELAY_SECONDS = 5L * 60L // 5 minutes
         const val RETRY_JITTER_MIN_SECONDS = 20L
         const val RETRY_JITTER_MAX_SECONDS = 90L
+        private val TERMINAL_STATUSES = setOf("completed", "cancelled")
 
         internal fun computeRetryJitterSeconds(rng: Random): Long {
             val span = (RETRY_JITTER_MAX_SECONDS - RETRY_JITTER_MIN_SECONDS + 1L).toInt()

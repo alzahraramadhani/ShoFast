@@ -30,6 +30,10 @@ sealed interface KeyguardGateResult {
         val retryCount: Int,
         val autoRetryMax: Int,
     ) : KeyguardGateResult
+
+    data class AbortedItemNoLongerEligible(
+        val latestStatus: String?,
+    ) : KeyguardGateResult
 }
 
 /**
@@ -172,6 +176,10 @@ class KeyguardPromptManager internal constructor(
             is TransientRetryOutcome.MaxRetriesExceededFailed -> KeyguardGateResult.TimedOutMaxRetriesExceeded(
                 retryCount = outcome.retryCount,
                 autoRetryMax = outcome.autoRetryMax,
+            )
+
+            is TransientRetryOutcome.SkippedAlreadyTerminal -> KeyguardGateResult.AbortedItemNoLongerEligible(
+                latestStatus = outcome.latestStatus,
             )
         }
     }

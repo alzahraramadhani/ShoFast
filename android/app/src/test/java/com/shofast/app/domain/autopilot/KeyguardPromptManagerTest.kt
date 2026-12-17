@@ -1,5 +1,7 @@
 package com.shofast.app.domain.autopilot
 
+import android.Manifest
+import android.app.Application
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
@@ -132,6 +134,7 @@ class KeyguardPromptManagerTest {
             shopeeAccountLabel = "Akun 1",
         )
         context = ApplicationProvider.getApplicationContext()
+        shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         db = Room.inMemoryDatabaseBuilder(context, ShoFastDatabase::class.java)
             .allowMainThreadQueries()
             .build()
@@ -399,10 +402,21 @@ class KeyguardPromptManagerTest {
         assertNull("No further alarm should be armed after max retry failure", alarmPlatform.armed[item.id])
         assertTrue(alarmPlatform.canceled.contains(item.id))
 
-        // Unread error badge incremented & error log saved
+        // Unread error badge incremented, error log saved, and high-priority error notification posted
         assertEquals(1, db.logDao().observeUnreadErrorCount().first())
         val logs = db.logDao().observeRecentLogs(10).first()
         assertTrue(logs.any { it.stepName == KeyguardPromptManager.STEP_SCREEN_LOCKED_TIMEOUT && it.status == "error" && !it.isRead })
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val errorNotif = shadowOf(nm).allNotifications.lastOrNull()
+        assertNotNull("High-priority error notification must be posted when max retries exceeded", errorNotif)
+        assertEquals(
+            "Gagal Memposting Video #19",
+            errorNotif!!.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+        )
+        assertTrue(
+            errorNotif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                .contains("Layar terkunci melebihi 10 menit"),
+        )
     }
 
     @Test
@@ -449,6 +463,11 @@ class KeyguardPromptManagerTest {
             "UserPresentReceiver must be dynamically registered while waiting",
             appShadow.registeredReceivers.size > initialReceiverCount,
         )
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        assertNotNull(
+            "Keyguard prompt notification must be actively posted while waiting for unlock",
+            shadowOf(nm).getNotification(AutopilotNotificationHelper.NOTIFICATION_ID_KEYGUARD_PROMPT),
+        )
 
         // Simulate AutopilotForegroundService.onDestroy() cancelling serviceScope mid-wait
         waitJob.cancel()
@@ -459,7 +478,6 @@ class KeyguardPromptManagerTest {
             initialReceiverCount,
             appShadow.registeredReceivers.size,
         )
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         assertNull(
             "Keyguard prompt notification must be cancelled when service stops",
             shadowOf(nm).getNotification(AutopilotNotificationHelper.NOTIFICATION_ID_KEYGUARD_PROMPT),
@@ -573,5 +591,110 @@ class KeyguardPromptManagerTest {
         assertTrue(alarmPlatform.armed.isEmpty())
         assertTrue(alarmPlatform.canceled.contains(item.id))
         assertEquals(1, db.logDao().observeUnreadErrorCount().first())
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val errorNotif = shadowOf(nm).allNotifications.lastOrNull()
+        assertNotNull("Error notification must be posted when autoRetryMax=0", errorNotif)
+        assertEquals(
+            "Gagal Memposting Video #32",
+            errorNotif!!.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+        )
+    }
+
+    @Test
+    fun timeoutWithOutOfRangeAutoRetryMaxCapsAtFivePreventingInfiniteRetryLoop() = runTest {
+        db.deviceSettingsDao().upsert(
+            DeviceSettingsEntity(
+                deviceId = deviceA53,
+                settingsId = "set-a53",
+                autoRetryMax = 10, // Corrupted value above DB CHECK (0..5) & repository coerceIn(0, 5)
+                updatedAt = CanonicalTimestamp.formatUtc(fixedNow),
+            ),
+        )
+        val item = createStagedItem("q-kg-cap-5", 33L, retryCount = 5)
+        db.queueDao().upsertQueueItem(item)
+
+        val alarmPlatform = RecordingAlarmPlatform()
+        val retryCoordinator = buildRetryCoordinator(Random(17L))
+        val manager = KeyguardPromptManager(
+            unlockMonitor = object : KeyguardUnlockMonitor {
+                override fun isKeyguardLocked(): Boolean = true
+                override suspend fun awaitUserPresent(graceWindowMs: Long): Boolean = false
+            },
+            notificationHelper = notificationHelper,
+            repository = repository,
+            exactAlarmScheduler = buildAlarmScheduler(alarmPlatform, retryCoordinator),
+            transientRetryCoordinator = retryCoordinator,
+            clockProvider = { fixedNow },
+        )
+
+        val result = manager.awaitUnlockOrHandleTimeout(item, graceWindowMs = 50L)
+        assertTrue("Expected TimedOutMaxRetriesExceeded at cap=5, got $result", result is KeyguardGateResult.TimedOutMaxRetriesExceeded)
+        val maxResult = result as KeyguardGateResult.TimedOutMaxRetriesExceeded
+        assertEquals(5, maxResult.retryCount)
+        assertEquals(TransientRetryCoordinator.MAX_AUTO_RETRY_CAP, maxResult.autoRetryMax)
+        assertEquals("failed", db.queueDao().getQueueWithProducts(item.id)!!.item.status)
+        assertTrue(alarmPlatform.armed.isEmpty())
+        assertTrue(alarmPlatform.canceled.contains(item.id))
+    }
+
+    @Test
+    fun timeoutDoesNotResurrectItemCancelledOrDeletedDuringTenMinuteKeyguardWait() = runTest {
+        val cancelledItem = createStagedItem("q-kg-cancelled-midwait", 34L, retryCount = 0)
+        val deletedItem = createStagedItem("q-kg-deleted-midwait", 35L, retryCount = 0)
+        db.queueDao().upsertQueueItems(listOf(cancelledItem, deletedItem))
+
+        val alarmPlatform = RecordingAlarmPlatform()
+        val retryCoordinator = buildRetryCoordinator(Random(19L))
+        val alarmScheduler = buildAlarmScheduler(alarmPlatform, retryCoordinator)
+
+        val cancelledManager = KeyguardPromptManager(
+            unlockMonitor = object : KeyguardUnlockMonitor {
+                override fun isKeyguardLocked(): Boolean = true
+                override suspend fun awaitUserPresent(graceWindowMs: Long): Boolean {
+                    // Simulate SSE marking item cancelled during the 10-minute wait
+                    db.queueDao().updateLocalStatusOnly(
+                        queueId = cancelledItem.id,
+                        status = "cancelled",
+                        updatedAt = CanonicalTimestamp.formatUtc(fixedNow.plusSeconds(30)),
+                    )
+                    return false
+                }
+            },
+            notificationHelper = notificationHelper,
+            repository = repository,
+            exactAlarmScheduler = alarmScheduler,
+            transientRetryCoordinator = retryCoordinator,
+            clockProvider = { fixedNow },
+        )
+
+        val cancelledResult = cancelledManager.awaitUnlockOrHandleTimeout(cancelledItem, graceWindowMs = 50L)
+        assertTrue(cancelledResult is KeyguardGateResult.AbortedItemNoLongerEligible)
+        assertEquals("cancelled", (cancelledResult as KeyguardGateResult.AbortedItemNoLongerEligible).latestStatus)
+        assertEquals("cancelled", db.queueDao().getQueueWithProducts(cancelledItem.id)!!.item.status)
+        assertFalse("Cancelled item must NEVER have a retry alarm armed", alarmPlatform.armed.containsKey(cancelledItem.id))
+        assertTrue(alarmPlatform.canceled.contains(cancelledItem.id))
+
+        val deletedManager = KeyguardPromptManager(
+            unlockMonitor = object : KeyguardUnlockMonitor {
+                override fun isKeyguardLocked(): Boolean = true
+                override suspend fun awaitUserPresent(graceWindowMs: Long): Boolean {
+                    // Simulate SSE deleting item during the 10-minute wait
+                    db.queueDao().deleteQueueItem(deletedItem.id)
+                    return false
+                }
+            },
+            notificationHelper = notificationHelper,
+            repository = repository,
+            exactAlarmScheduler = alarmScheduler,
+            transientRetryCoordinator = retryCoordinator,
+            clockProvider = { fixedNow },
+        )
+
+        val deletedResult = deletedManager.awaitUnlockOrHandleTimeout(deletedItem, graceWindowMs = 50L)
+        assertTrue(deletedResult is KeyguardGateResult.AbortedItemNoLongerEligible)
+        assertNull((deletedResult as KeyguardGateResult.AbortedItemNoLongerEligible).latestStatus)
+        assertNull(db.queueDao().getQueueWithProducts(deletedItem.id))
+        assertFalse(alarmPlatform.armed.containsKey(deletedItem.id))
+        assertTrue(alarmPlatform.canceled.contains(deletedItem.id))
     }
 }

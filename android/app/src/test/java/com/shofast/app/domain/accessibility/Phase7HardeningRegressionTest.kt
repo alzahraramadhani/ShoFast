@@ -37,6 +37,7 @@ import com.shofast.app.domain.autopilot.OverlayCountdownManager
 import com.shofast.app.domain.autopilot.OverlayWindowHost
 import com.shofast.app.domain.autopilot.Phase7AutopilotExecutionHandler
 import com.shofast.app.domain.autopilot.StateMachineExecutionResult
+import com.shofast.app.domain.autopilot.TransientRetryCoordinator
 import com.shofast.app.domain.scheduler.LocalRandomRescheduler
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -135,6 +136,7 @@ class Phase7HardeningRegressionTest {
     private lateinit var alarmPlatform: RecordingAlarmPlatform
     private lateinit var exactAlarmScheduler: ExactAlarmScheduler
     private lateinit var notificationHelper: AutopilotNotificationHelper
+    private lateinit var retryCoordinator: TransientRetryCoordinator
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -188,6 +190,15 @@ class Phase7HardeningRegressionTest {
             json = json,
         )
         alarmPlatform = RecordingAlarmPlatform()
+        notificationHelper = AutopilotNotificationHelper(context)
+        retryCoordinator = TransientRetryCoordinator(
+            deviceSettingsDao = db.deviceSettingsDao(),
+            repository = repository,
+            mediaStoreHelper = mediaStoreHelper,
+            notificationHelper = notificationHelper,
+            clockProvider = { fixedNow },
+            random = Random(1L),
+        )
         exactAlarmScheduler = ExactAlarmScheduler(
             queueDao = db.queueDao(),
             deviceSettingsDao = db.deviceSettingsDao(),
@@ -198,8 +209,8 @@ class Phase7HardeningRegressionTest {
             alarmPlatform = alarmPlatform,
             clockProvider = { fixedNow },
             activeQueueIdProvider = { null },
+            transientRetryCoordinator = retryCoordinator,
         )
-        notificationHelper = AutopilotNotificationHelper(context)
     }
 
     @After
@@ -514,6 +525,7 @@ class Phase7HardeningRegressionTest {
             clockProvider = { fixedNow },
             random = Random(1L),
             wakeLockReleaser = {},
+            transientRetryCoordinator = retryCoordinator,
             countdownSeconds = 1,
             countdownTickMs = 1L,
         )
