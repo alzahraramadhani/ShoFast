@@ -11,7 +11,7 @@ File ini adalah referensi konteks utama bagi setiap AI Coding Agent atau develop
 
 ## 2. Arsitektur & Tech Stack (Sudah Final — Jangan Ubah Tanpa Persetujuan)
 - **Mobile App & Executor (`android/`)**: Native Android **Kotlin + Jetpack Compose** (Material 3, Hilt, Coroutines, Ktor Client REST+SSE, Room SQLite Offline Cache, Media3 ExoPlayer, Android Keystore/Tink, WorkManager, AlarmManager, MediaStore, `AccessibilityService`, `SYSTEM_ALERT_WINDOW` Overlay, `PowerManager.WakeLock`).
-- **Backend Server (`backend/`)**: **Python 3.11+ (FastAPI Single API)** + **SQLAlchemy 2.0 (async)** + **Alembic** + **yt-dlp** + **FFmpeg** + **Google Gemini API (`gemini-2.5-flash`)**, dikemas dengan **Docker** agar fleksibel dijalankan di PC Windows lokal (Wi-Fi/Tailscale) pada tahap awal maupun VPS Linux 24 jam.
+- **Backend Server (`backend/`)**: **Python 3.11+ (FastAPI Single API)** + **SQLAlchemy 2.0 (async)** + **Alembic** + **yt-dlp** + **FFmpeg** + **Google Gemini API (`gemini-3.5-flash-lite`)**, dikemas dengan **Docker** agar fleksibel dijalankan di PC Windows lokal (Wi-Fi/Tailscale) pada tahap awal maupun VPS Linux 24 jam.
 - **Database & Sinkronisasi**: **Managed PostgreSQL 16+** (Neon/Railway di produksi dengan `sslmode=require`, `pool_pre_ping=True`, `pool_recycle=300`; container `postgres:16-alpine` untuk dev/CI) diakses eksklusif melalui **FastAPI Single API (REST + SSE)** dengan autentikasi **Device Token SHA-256** dan sinkronisasi **Android Room Offline Cache** agar HP tetap dapat mengeksekusi jadwal walau PC lokal sedang mati.
 - **Video Storage Lifecycle**: Tidak menggunakan Cloud Object Storage permanen. Video hasil FFmpeg disimpan sementara di cache server (`/tmp/shofast_cache`, TTL dinamis + lazy re-fetch fallback), langsung diunduh secara *eager* oleh HP target ke *app-private staging* (`getExternalFilesDir`), dipublikasikan **Just-in-Time (`MediaStore` `IS_PENDING = 1 -> 0`) 3 detik sebelum Shopee dibuka**, dan **otomatis dihapus** segera setelah upload ke Shopee Video berhasil (dipertahankan bila pengguna menekan `[Batal]` karena otomatis di-reschedule).
 
@@ -39,6 +39,7 @@ Sebelum menulis kode pada modul mana pun, baca dokumen spesifikasi terkait di ba
 9. **Struktur Monorepo & Ringkasan Roadmap**: [`Docs/07_DEVELOPMENT_ROADMAP.md`](Docs/07_DEVELOPMENT_ROADMAP.md)
 10. **Ringkasan Perbedaan Desain Figma vs Spesifikasi Final**: [`Docs/08_FIGMA_VS_FINAL_SPEC_DIFF.md`](Docs/08_FIGMA_VS_FINAL_SPEC_DIFF.md)
 11. **Master Workflow Implementasi Bertahap (9 Fase / 40 Micro-Steps & 5-Gate Audit)**: [`Docs/09_IMPLEMENTATION_WORKFLOW.md`](Docs/09_IMPLEMENTATION_WORKFLOW.md)
+12. **Runbook Uji Lapangan Fisik Samsung A53 & A54 (9 Skenario Micro-Step 8.1)**: [`Docs/10_PHYSICAL_DEVICE_FIELD_TEST_RUNBOOK.md`](Docs/10_PHYSICAL_DEVICE_FIELD_TEST_RUNBOOK.md)
 
 ---
 

@@ -19,8 +19,10 @@ ShoFast/
 │   ├── 06_UI_UX_DESIGN_SYSTEM.md
 │   ├── 07_DEVELOPMENT_ROADMAP.md
 │   ├── 08_FIGMA_VS_FINAL_SPEC_DIFF.md
-│   └── 09_IMPLEMENTATION_WORKFLOW.md # Master Workflow: 9 Fase / 40 Micro-Steps & 5-Gate
-├── deploy/                           # Konfigurasi produksi VPS 24/7 (Caddy, backup pg_dump)
+│   ├── 09_IMPLEMENTATION_WORKFLOW.md # Master Workflow: 9 Fase / 40 Micro-Steps & 5-Gate
+│   └── 10_PHYSICAL_DEVICE_FIELD_TEST_RUNBOOK.md # Runbook Uji Fisik 9 Skenario Samsung A53/A54
+├── deploy/                           # Konfigurasi produksi VPS 24/7 (Caddy HTTPS, pg_dump, update_ytdlp)
+├── scripts/                          # Helper ADB & Live Shopee Node Inspector Windows (PowerShell)
 ├── backend/                          # Python FastAPI Single API + Docker + Alembic
 │   ├── Dockerfile                    # Non-root appuser + HEALTHCHECK
 │   ├── docker-compose.yml            # FastAPI + postgres:16-alpine (dev)
@@ -62,7 +64,7 @@ ShoFast/
 2. **Phase 1 — Backend Foundation, PostgreSQL & Security (`1.1`–`1.4`)**:
    - FastAPI scaffold + non-root Dockerfile + Managed PG pool (`sslmode=require`, `pool_pre_ping`, `pool_recycle=300`), migrasi awal Alembic, middleware Device Token SHA-256 + Signed Media URL, serta endpoint pairing/setting/logs.
 3. **Phase 2 — Isolated Backend Media, Parser & AI Services (`2.1`–`2.7`)**:
-   - `url_validator.py` (anti-SSRF), `tiktok_downloader.py`, `ffmpeg_processor.py` (zero-drift audio + semaphore + timeout), ekstraktor thumbnail WebP lokal, streaming HTTP Range + CWE-22 guard + `DELETE /cache`, `shopee_parser.py`, dan `ai_caption.py` (Gemini 2.5 Flash schema-locked).
+   - `url_validator.py` (anti-SSRF), `tiktok_downloader.py`, `ffmpeg_processor.py` (zero-drift audio + semaphore + timeout), ekstraktor thumbnail WebP lokal, streaming HTTP Range + CWE-22 guard + `DELETE /cache`, `shopee_parser.py`, dan `ai_caption.py` (`gemini-3.5-flash-lite` schema-locked).
 4. **Phase 3 — Backend Scheduler & Queue/Batch Orchestration (`3.1`–`3.4`)**:
    - Per-device `scheduler.py` (kuota + feasibility + circuit breaker), Single Queue CRUD + atomic device claim (`FOR UPDATE SKIP LOCKED`), crash-recoverable async batch `202 Accepted` (`batch_job_items` + SSE), serta backend E2E & security audit.
 5. **Phase 4 — Android Core Foundation, Security & Offline Data Layer (`4.1`–`4.5`)**:

@@ -13,7 +13,7 @@ Dokumen ini mendefinisikan visi produk, batasan keamanan anti-bot, serta spesifi
 **ShoFast** adalah sistem otomasi konten **Shopee Affiliate Video** untuk penggunaan **pribadi / internal** multi-perangkat (misal Samsung Galaxy A53 & A54 milik pengguna sendiri dengan akun Shopee Affiliate berbeda). Aplikasi ini mengotomatiskan seluruh alur kerja affiliator dari hulu ke hilir:
 1. Mengunduh video TikTok **tanpa watermark** dalam kualitas bersih (Clean HD MP4) serta mengekstrak thumbnail lokal permanen.
 2. Membersihkan metadata & menerapkan mutasi mikro **anti-duplikat** via FFmpeg agar video dianggap 100% original oleh algoritma Shopee Video.
-3. Membuat **caption & hashtag persuasif bergaya "racun Shopee"** secara otomatis dengan AI (`gemini-2.5-flash`) yang unik untuk setiap video.
+3. Membuat **caption & hashtag persuasif bergaya "racun Shopee"** secara otomatis dengan AI (`gemini-3.5-flash-lite`) yang unik untuk setiap video.
 4. Menjadwalkan posting secara **acak terstratifikasi per perangkat (Anti-Bot Random Windowing)** di dalam rentang jam pilihan pengguna (misal: `5 video/hari` diacak antara `09:00 - 17:00 WIB` per HP).
 5. Mengeksekusi upload ke aplikasi resmi **Shopee Android (`com.shopee.id`, Bahasa Indonesia)** dan menyematkan **1–6 produk keranjang affiliate** secara otomatis menggunakan Android **Accessibility Service** dengan perilaku menyerupai manusia.
 

@@ -44,7 +44,7 @@ backend/
 │       ├── tiktok_downloader.py   # Async yt-dlp wrapper + duplicate check + thumb extractor
 │       ├── ffmpeg_processor.py    # Async anti-duplikat zero-drift + semaphore + timeout
 │       ├── shopee_parser.py       # SSRF-safe redirect resolver & slug fallback
-│       ├── ai_caption.py          # Modular LLM Provider (Gemini 2.5 Flash + response_schema)
+│       ├── ai_caption.py          # Modular LLM Provider (gemini-3.5-flash-lite + response_schema)
 │       ├── scheduler.py           # Per-device Stratified Random Windowing + circuit breaker
 │       └── batch_worker.py        # Crash-recoverable async batch ingestion worker
 └── tests/                         # Pytest suite (migrations, SSRF, FFmpeg, scheduler, E2E)
@@ -71,7 +71,7 @@ MEDIA_URL_TTL_SECONDS=900
 # AI Provider
 LLM_PROVIDER=gemini
 GEMINI_API_KEY=AIzaSy...
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 OPENAI_API_KEY=
 GROQ_API_KEY=
 
@@ -116,7 +116,7 @@ Seluruh URL eksternal sebelum disentuh `yt-dlp` maupun `httpx` wajib melewati va
   - `GET /api/v1/videos/download/{task_id}` → streaming MP4 dengan dukungan penuh HTTP `Range` (`206 Partial Content`) untuk *resume download*.
   - `DELETE /api/v1/videos/cache/{task_id}` → menghapus file MP4 sementara di `/tmp/shofast_cache` segera setelah Android memverifikasi SHA-256 hasil pre-download (dengan TTL fallback `max(24h, scheduled_at + 6h)` serta lazy on-demand re-fetch bila cache sempat terhapus).
   - `POST /api/v1/shopee/resolve-product` → SSRF-safe redirect resolution + OpenGraph / fallback slug (`shop_id`, `item_id`, `product_name`; HTTP 403 tidak boleh crash).
-  - `POST /api/v1/ai/generate-caption` → `gemini-2.5-flash` dengan `response_schema` JSON ketat dan sanitasi panjang input/anti-prompt-injection.
+  - `POST /api/v1/ai/generate-caption` → `gemini-3.5-flash-lite` dengan `response_schema` JSON ketat dan sanitasi panjang input/anti-prompt-injection.
 - **Queue, Batch, Sync, Logs & SSE**:
   - `POST /api/v1/queue/single`, `GET /api/v1/queue` (mendukung delta sync `?updated_since=`), `GET /api/v1/queue/{id}`, `PATCH /api/v1/queue/{id}` (dengan `expected_version`), `POST /api/v1/queue/{id}/reschedule`, `POST /api/v1/queue/{id}/retry`, `DELETE /api/v1/queue/{id}`
   - `POST /api/v1/queue/claim-next` → atomic claim memakai `SELECT ... FOR UPDATE SKIP LOCKED` terfilter `target_device_id` milik token pemanggil.

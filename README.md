@@ -14,7 +14,7 @@
 
 - **🎬 TikTok Clean HD Downloader (`yt-dlp`) & Local Thumbnails** — Downloads videos from `vt.tiktok.com`, `vm.tiktok.com`, and `tiktok.com` URLs without watermarks in up to 1080p MP4 quality and caches local WebP thumbnails to avoid TikTok CDN URL expiry.
 - **🛡️ FFmpeg Zero-Drift Anti-Duplicate Pipeline** — Strips all TikTok metadata/EXIF tags (`-map_metadata -1`) and applies imperceptible frame/audio micro-mutations (without A/V lip-sync drift) so the SHA-256 hash and visual fingerprint are 100% unique.
-- **🤖 Smart Per-Video AI Captions (`gemini-2.5-flash`)** — Generates `[HOOK]`, persuasive review body, CTA, and `#Hashtags` that are **unique for every individual video**, even in async *Batch Ingestion* mode (`202 Accepted`).
+- **🤖 Smart Per-Video AI Captions (`gemini-3.5-flash-lite`)** — Generates `[HOOK]`, persuasive review body, CTA, and `#Hashtags` that are **unique for every individual video**, even in async *Batch Ingestion* mode (`202 Accepted`).
 - **🎲 Per-Device Anti-Bot Stratified Random Scheduler** — Isolates daily quotas (`N videos/day`) and active time windows (`09:00 – 17:00 WIB`) **per `target_device_id`** (A53 vs A54), enforcing a safe minimum cooldown (`>= 45 minutes`) with randomized minutes and seconds.
 - **🛒 Automated 1–6 Affiliate Cart Tagging (`AccessibilityService`)** — Searches and attaches 1 to 6 Shopee affiliate products per video inside `com.shopee.id` using humanized delays (1.8–4.2s random) and jittered tap coordinates (`±12px`), continuing as long as `>= 1` product attaches.
 - **📱 Daily Phone Keyguard Flow + `WakeActivity` + 10s Overlay** — Prompts unlock on PIN/fingerprint phones (`ACTION_USER_PRESENT`), displays a 10-second interactive countdown overlay (`Snooze 5 Min` / `Cancel` auto-reschedule), and shows a Mini Floating HUD with emergency `[STOP]`.
@@ -38,7 +38,7 @@ flowchart LR
     A["TikTok Link + Target HP"] --> B["FastAPI + url_validator + yt-dlp"]
     B --> C["FFmpeg Zero-Drift + Thumb WebP"]
     C --> D["Temp Server Cache"]
-    E["Gemini 2.5 Flash"] --> F["Unique AI Caption"]
+    E["Gemini 3.5 Flash Lite"] --> F["Unique AI Caption"]
     G["Per-Device Stratified Scheduler"] --> H[("Managed PostgreSQL 16+\n(Local Docker PG Dev)")]
     F --> H
     H <-->|REST + SSE (Device Token)| API["FastAPI Single API"]
@@ -54,7 +54,7 @@ flowchart LR
 | Layer | Technology |
 |---|---|
 | **Mobile App & Executor** | Native Android **Kotlin**, **Jetpack Compose** (Material 3), Hilt, Coroutines, **Ktor Client (REST + SSE)**, **Room SQLite Offline Cache**, **Media3 ExoPlayer**, **Android Keystore/Tink**, WorkManager, AlarmManager, MediaStore, `AccessibilityService`, `SYSTEM_ALERT_WINDOW` |
-| **Backend Single API** | **Python 3.11+**, **FastAPI**, **SQLAlchemy 2.0 (async)**, **Alembic**, `yt-dlp`, **FFmpeg**, **Google Gemini API (`gemini-2.5-flash`)**, Docker |
+| **Backend Single API** | **Python 3.11+**, **FastAPI**, **SQLAlchemy 2.0 (async)**, **Alembic**, `yt-dlp`, **FFmpeg**, **Google Gemini API (`gemini-3.5-flash-lite`)**, Docker |
 | **Database** | **Managed PostgreSQL 16+** (Neon/Railway in prod with `sslmode=require`, `pool_pre_ping=True`, `pool_recycle=300`; `postgres:16-alpine` Docker in dev/CI) |
 | **CI/CD & DevOps** | **GitHub Actions** (Repo Guard with content secret scan, Ruff, Pytest + Postgres 16, Alembic check, Docker Buildx, Gradle Lint/Unit Test/APK Artifact, GHCR Release) |
 
@@ -82,10 +82,10 @@ ShoFast/
 │   │   ├── bug_report.yml
 │   │   └── feature_request.yml
 │   ├── workflows/
-│   │   ├── repo-guard.yml          # Filename & content secret scan, YAML/OpenAPI check & Conventional Commits
+│   │   ├── repo-guard.yml          # Filename & content secret scan, YAML/OpenAPI/deploy validation & Conventional Commits
 │   │   ├── backend-ci.yml          # Ruff lint, Alembic migration & Pytest against postgres:16-alpine, Docker build
-│   │   ├── android-ci.yml          # Gradle lint, unit tests & Debug APK artifact
-│   │   └── release.yml             # Publish SemVer Docker image to GHCR & GitHub Release APK
+│   │   ├── android-ci.yml          # Gradle lint, unit tests, Debug APK artifact & unsigned R8 Release smoke check
+│   │   └── release.yml             # Gated SemVer/pre-release Docker GHCR push & Signed Release APK + SHA-256
 │   ├── CODEOWNERS
 │   └── PULL_REQUEST_TEMPLATE.md
 ├── Docs/
@@ -99,10 +99,12 @@ ShoFast/
 │   ├── 07_DEVELOPMENT_ROADMAP.md
 │   ├── 08_FIGMA_VS_FINAL_SPEC_DIFF.md
 │   ├── 09_IMPLEMENTATION_WORKFLOW.md
+│   ├── 10_PHYSICAL_DEVICE_FIELD_TEST_RUNBOOK.md  # 9-scenario Samsung A53 & A54 field-test runbook
 │   └── openapi.yaml                # Official OpenAPI 3.1.0 REST + SSE + Offline Sync contract
 ├── backend/                        # Python FastAPI Single API + Docker + Alembic (Phase 1–3)
 ├── android/                        # Kotlin + Jetpack Compose App (Phase 4–7)
-├── deploy/                         # Production Linux VPS configs (Caddy HTTPS, pg_dump backup) (Phase 8)
+├── deploy/                         # Production Linux VPS configs (Caddy Auto-HTTPS, pg_dump, update_ytdlp)
+├── scripts/                        # Windows PowerShell ADB & Live Shopee Node Inspector helper
 ├── AGENTS.md                       # AI coding agent instructions, anti-bot & mandatory Git auto-push rules
 ├── CONTRIBUTING.md                 # GitHub Flow, Conventional Commits & local Windows toolchain guide
 ├── LICENSE                         # MIT License
@@ -134,6 +136,16 @@ cd ShoFast\android
 ```
 Install the APK on Samsung A53 / A54, pair with your Server URL & 256-bit Device Token in Server Settings, and complete the **5-Permission + Samsung OneUI** checklist (`Allow Restricted Settings`, `Accessibility`, `Overlay`, `Exact Alarm`, `Battery Unrestricted`, `POST_NOTIFICATIONS`).
 
+> **Release APK Connectivity Policy (`network_security_config.xml`)**:
+> Release builds enforce strict `cleartextTrafficPermitted="false"` for raw IP addresses (raw `http://192.168.x.x:8000` is blocked).
+> - **Months 1–3 (Local Windows PC)**: Connect using **Tailscale Serve HTTPS (`https://<pc>.tailnet.ts.net`)**, Tailscale MagicDNS (`http://<pc>.tailnet.ts.net:8000`), or mDNS (`http://<pc>.local:8000`).
+> - **Month 3+ (24/7 Linux VPS)**: Deploy [`deploy/`](deploy/README.md) with Caddy Auto-HTTPS, point Android Server Settings to **`https://api.domainmu.com`**, and enable **Mode Produksi Ketat (Wajib HTTPS)** (no APK recompile required).
+
+### 3. Production VPS Deploy & Signed Release Setup
+- **VPS Linux 24/7 Deployment (Caddy HTTPS, Managed PG, Backup, `yt-dlp` maintenance)**: See [`deploy/README.md`](deploy/README.md).
+- **Android Release Keystore & GitHub Secrets (`release.yml`)**: See [`CONTRIBUTING.md`](CONTRIBUTING.md#3-rilis-keystore-android--github-secrets-semver).
+- **Samsung A53/A54 Physical Field-Test Runbook (Micro-Step 8.1)**: See [`Docs/10_PHYSICAL_DEVICE_FIELD_TEST_RUNBOOK.md`](Docs/10_PHYSICAL_DEVICE_FIELD_TEST_RUNBOOK.md) and [`scripts/a53_a54_field_test_helper.ps1`](scripts/a53_a54_field_test_helper.ps1).
+
 ---
 
 ## 🔄 Git Workflow & CI/CD Pipelines
@@ -142,10 +154,10 @@ This repository follows **GitHub Flow** and **Conventional Commits** (`<type>(<s
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
-| `repo-guard.yml` | Every `push` & `pull_request` | Blocks forbidden files & scans file contents for leaked secrets, validates workflow YAML & OpenAPI 3.1.0, and enforces *Conventional Commits*. |
+| `repo-guard.yml` | Every `push` & `pull_request` | Blocks forbidden files & scans file contents for leaked secrets, validates workflow YAML, OpenAPI 3.1.0 & `deploy/` configs, and enforces *Conventional Commits*. |
 | `backend-ci.yml` | Changes in `backend/**` | Runs `ruff check`, Alembic migrations + `pytest` against `postgres:16-alpine`, and verifies the backend `Dockerfile` build. |
-| `android-ci.yml` | Changes in `android/**` | Runs `lintDebug`, `testDebugUnitTest`, `assembleDebug`, and uploads the Debug APK artifact. |
-| `release.yml` | SemVer tags `v*.*.*` / `workflow_dispatch` | Pushes the SemVer backend container image to `ghcr.io/alzahraramadhani/shofast-backend` and publishes a GitHub Release with the APK. |
+| `android-ci.yml` | Changes in `android/**` | Runs `lintDebug`, `testDebugUnitTest`, `assembleDebug`, an unsigned `assembleRelease` R8 smoke check, and uploads the Debug APK artifact. |
+| `release.yml` | SemVer tags `v*.*.*` (incl. `-rc.N`) / `workflow_dispatch` | Runs full Backend & Android gates, pushes the backend container image to `ghcr.io/alzahraramadhani/shofast-backend` (skipping `:latest`/`major.minor` on pre-releases), builds a strict-signed Release APK + `.sha256`, and publishes a GitHub Release. |
 
 ---
 
@@ -163,6 +175,8 @@ This repository follows **GitHub Flow** and **Conventional Commits** (`<type>(<s
 - [`Docs/07_DEVELOPMENT_ROADMAP.md`](Docs/07_DEVELOPMENT_ROADMAP.md) — Monorepo layout & 9-phase macro roadmap
 - [`Docs/08_FIGMA_VS_FINAL_SPEC_DIFF.md`](Docs/08_FIGMA_VS_FINAL_SPEC_DIFF.md) — Summary of differences between initial Figma designs and final specs
 - [`Docs/09_IMPLEMENTATION_WORKFLOW.md`](Docs/09_IMPLEMENTATION_WORKFLOW.md) — Master 40-micro-step implementation workflow & 5-Gate security/collision protocol
+- [`Docs/10_PHYSICAL_DEVICE_FIELD_TEST_RUNBOOK.md`](Docs/10_PHYSICAL_DEVICE_FIELD_TEST_RUNBOOK.md) — Samsung A53 & A54 9-scenario physical device field-test runbook (Micro-Step 8.1)
+- [`deploy/README.md`](deploy/README.md) — Production Linux VPS 24/7 migration, Caddy Auto-HTTPS, UFW, backup & `yt-dlp` ops guide
 
 ---
 

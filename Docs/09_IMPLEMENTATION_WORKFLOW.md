@@ -35,7 +35,7 @@ flowchart LR
         AUTH["Device Token SHA-256 + Signed Media URL"]
         API["REST API + SSE Stream"]
         PIPE["url_validator + yt-dlp + FFmpeg + Thumb"]
-        AI["Shopee Parser + Gemini 2.5 Flash"]
+        AI["Shopee Parser + gemini-3.5-flash-lite"]
         SCHED["Per-Device Stratified Scheduler"]
     end
 
@@ -196,7 +196,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
   - **Security & Anti-Bot Audit Gate**: Audit tegas aturan `AGENTS.md` Bagian 3 — nol cookie session, nol header spoofing/bypass anti-bot Shopee, nol private API endpoint; semua redirect melewati `url_validator.py`.
   - **Suggested Commit**: `feat(shopee): add ssrf-safe product url resolver with slug fallback`
 
-- [x] **Micro-Step `2.7` — `ai_caption.py` (Gemini 2.5 Flash, Modular Provider & Schema Lock)**
+- [x] **Micro-Step `2.7` — `ai_caption.py` (`gemini-3.5-flash-lite`, Modular Provider & Schema Lock)**
   - **Tujuan & File Target**: Membuat `backend/app/services/ai_caption.py`, `backend/app/routers/ai.py` (`POST /api/v1/ai/generate-caption`), dan `backend/tests/test_ai_caption.py`.
   - **Pre-Flight Collision Risk**: Judul TikTok / nama produk mengandung teks instruksi berbahaya (*prompt injection*) atau karakter panjang yang memecah JSON output.
   - **Verification Gate**: `pytest` (dengan mock Gemini SDK) memverifikasi batas panjang input (`keywords`, `video_title`, `product_names`), strict JSON `response_schema` (`caption_text`, `hashtags` list `3..8`), dan fallback rapi saat rate-limit/timeout API Gemini.
@@ -349,35 +349,35 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
 
 ### Phase 7 — Android Execution Engine: Wake, Overlay & Accessibility State Machine (5 Micro-Steps)
 
-- [ ] **Micro-Step `7.1` — `WakeActivity`, `OverlayCountdownManager`, `[Batal]` Auto-Rescheduler & Mini HUD**
+- [x] **Micro-Step `7.1` — `WakeActivity`, `OverlayCountdownManager`, `[Batal]` Auto-Rescheduler & Mini HUD**
   - **Tujuan & File Target**: Membuat `WakeActivity.kt` (`PARTIAL_WAKE_LOCK` + `setShowWhenLocked`/`setTurnScreenOn`), `OverlayCountdownManager.kt` (10s countdown, `[Tunda 5 Menit]` + jitter, `[Batal]` → panggil `LocalRandomRescheduler` + sinkron API tanpa hapus MP4 staging, `[Jalan Sekarang]`, serta Mini Floating HUD langkah `1/7`–`7/7` + tombol darurat `[STOP]`).
   - **Pre-Flight Collision Risk**: Menghapus MP4 saat `[Batal]` ditekan akan merusak jadwal auto-reschedule berikutnya (terutama jika PC sedang mati). Kebocoran `WindowManager` view (`View not attached`) saat service berhenti mendadak.
   - **Verification Gate**: Unit test handler `[Tunda 5m]` & `[Batal]` auto-reschedule (verifikasi MP4 staging tetap ada) + `./gradlew lintDebug assembleDebug`.
   - **Security & Anti-Bot Audit Gate**: Tombol `[STOP]` wajib langsung menghentikan coroutine state machine dan melepaskan `WakeLock` secara bersih.
   - **Suggested Commit**: `feat(overlay): add wake activity countdown overlay and batal auto-rescheduler`
 
-- [ ] **Micro-Step `7.2` — `ShoFastAccessibilityService` Skeleton, `Humanizer` & Live Shopee Node Inspector**
+- [x] **Micro-Step `7.2` — `ShoFastAccessibilityService` Skeleton, `Humanizer` & Live Shopee Node Inspector**
   - **Tujuan & File Target**: Membuat `res/xml/accessibility_service_config.xml`, `ShoFastAccessibilityService.kt`, `Humanizer.kt` (`SecureRandom` 1.8–4.2s, `±12px` jitter, durasi sentuh 65–120ms), `NodeFinder.kt`, dan **Live Node Inspector Mode** (dry-run dumper ber-redaksi PII khusus untuk menangkap struktur UI `com.shopee.id` Bahasa Indonesia di Samsung A53/A54).
   - **Pre-Flight Collision Risk**: Hardcoding selector Shopee tanpa melihat node tree aktual `com.shopee.id` versi terpasang di A53/A54 hampir pasti gagal di lapangan.
   - **Verification Gate**: Unit test `Humanizer` (rentang delay & jitter bounds), unit test PII redaction dumper, dan uji langsung Node Inspector via `adb` pada Samsung A53/A54.
   - **Security & Anti-Bot Audit Gate**: S6 & S10 & Anti-Bot #4 — redaksi angka/uang/email/telepon pada log node dump, jeda acak manusiawi wajib di setiap aksi.
   - **Suggested Commit**: `feat(accessibility): add service skeleton humanizer and redacted node inspector`
 
-- [ ] **Micro-Step `7.3` — Accessibility State Machine Part A (`STATE_1` s/d `STATE_4` + Watchdog)**
+- [x] **Micro-Step `7.3` — Accessibility State Machine Part A (`STATE_1` s/d `STATE_4` + Watchdog)**
   - **Tujuan & File Target**: Mengimplementasikan `STATE_1_LAUNCH_SHOPEE` (buka app, tutup popup promo), `STATE_2_PICK_GALLERY_VIDEO` (panggil JIT MediaStore Publish T-3s → buka Galeri → klik video #1), `STATE_3_VIDEO_EDITOR` (pertahankan Suara Asli), `STATE_4_INPUT_CAPTION` (`ACTION_SET_TEXT` utama, fallback clipboard terproteksi), plus Watchdog Timer per state.
   - **Pre-Flight Collision Risk**: Shopee memunculkan popup iklan/voucher acak di beranda; keyboard menutupi tombol `Lanjutkan`; `ACTION_SET_TEXT` gagal di input tertentu.
   - **Verification Gate**: Unit test transisi state machine + uji simulasi node tree hasil tangkapan Inspector A53/A54 + `./gradlew testDebugUnitTest assembleDebug`.
   - **Security & Anti-Bot Audit Gate**: S10 tertutup (prioritaskan `ACTION_SET_TEXT` tanpa mengotori clipboard); setiap transisi melewati `Humanizer.humanDelay()`.
   - **Suggested Commit**: `feat(accessibility): implement state 1 to 4 shopee video preparation`
 
-- [ ] **Micro-Step `7.4` — Accessibility State Machine Part B (`STATE_5` Partial-Failure, `STATE_6`, `STATE_7`)**
+- [x] **Micro-Step `7.4` — Accessibility State Machine Part B (`STATE_5` Partial-Failure, `STATE_6`, `STATE_7`)**
   - **Tujuan & File Target**: Mengimplementasikan `STATE_5_ATTACH_PRODUCTS` (loop 1–6 produk dengan kebijakan **≥ 1 produk berhasil lanjut + log `warning` untuk yang gagal; 0 produk abort**), `STATE_6_PRE_POST_SAFETY_CHECK` (pastikan toggle share WA/IG/FB `OFF`), dan `STATE_7_POST_AND_VERIFY` (klik `Posting`, verifikasi sukses, update status `completed` ke Room + sync FastAPI, hapus MP4 MediaStore + staging, dan akhiri service).
   - **Pre-Flight Collision Risk**: Loop produk gagal total karena 1 barang OOS; tombol `Posting` tertekan padahal auto-share medsos nyala; file MP4 tertinggal setelah sukses.
   - **Verification Gate**: Unit test `STATE_5` (skenario 4/4 sukses, 3/4 sukses lanjut + warning, 0/4 sukses abort) + skenario `STATE_6` memaksa switch ke `OFF` + verifikasi cleanup di `STATE_7`.
   - **Security & Anti-Bot Audit Gate**: Memastikan 0 video tayang tanpa keranjang affiliate (`>= 1` produk wajib tersemat) dan tidak pernah menyentuh halaman Laporan Komisi Shopee.
   - **Suggested Commit**: `feat(accessibility): implement state 5 to 7 with partial product policy`
 
-- [ ] **Micro-Step `7.5` — Captcha/Login Instant Abort, Auto-Retry & Crash Recovery**
+- [x] **Micro-Step `7.5` — Captcha/Login Instant Abort, Auto-Retry & Crash Recovery**
   - **Tujuan & File Target**: Menambahkan deteksi kata kunci `"Verifikasi"`, `"Captcha"`, `"Puzzle"`, `"Geser"`, `"Login"`, `"Masuk"` di seluruh state (instant-abort tanpa retry + notifikasi merah), logika Auto-Retry transien maks 2x (`+5m + jitter`), pemulihan state `processing` menggantung pasca crash proses, dan audit anti-bot lengkap.
   - **Pre-Flight Collision Risk**: Mencoba klik ulang saat Captcha tampil akan berisiko pembatasan akun Shopee; crash di tengah `processing` meninggalkan item nyangkut selamanya.
   - **Verification Gate**: Unit test deteksi Captcha/Login (memastikan `retry_count` tidak di-increment dan scheduler dibatalkan), unit test transien retry (`1/2`, `2/2`, lalu `failed`), dan `./gradlew lintDebug testDebugUnitTest assembleDebug`.
@@ -388,7 +388,7 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
 
 ### Phase 8 — Field Testing (A53 & A54), Production Ops & Signed Release (3 Micro-Steps)
 
-- [ ] **Micro-Step `8.1` — Uji Lapangan Fisik di Samsung A53 & A54**
+- [ ] **Micro-Step `8.1` — Uji Lapangan Fisik di Samsung A53 & A54** *(Menunggu eksekusi fisik pada perangkat A53 & A54 — Runbook [`Docs/10_PHYSICAL_DEVICE_FIELD_TEST_RUNBOOK.md`](./10_PHYSICAL_DEVICE_FIELD_TEST_RUNBOOK.md) & skrip [`scripts/a53_a54_field_test_helper.ps1`](../scripts/a53_a54_field_test_helper.ps1) sudah siap; jangan buat/push tag `v1.0.0` sebelum 9 skenario fisik lulus)*
   - **Tujuan & File Target**: Menjalankan matriks uji E2E di perangkat nyata Samsung Galaxy A53 & A54 (2 akun Shopee berbeda):
     1. Layar terkunci PIN/Sidik Jari → notif Unlock → `ACTION_USER_PRESENT` → Overlay 10d.
     2. Klik `[Tunda 5 Menit]` (verifikasi jitter).
@@ -400,23 +400,23 @@ Setiap micro-step (`0.1` sampai `8.3`) **WAJIB** melewati lima gerbang berurutan
     8. Isolasi 2 HP (antrean A53 tidak pernah diambil A54).
     9. Simulasi layar Verifikasi/Captcha → verifikasi instant abort.
   - **Pre-Flight Collision Risk**: Selector Shopee Indonesia terbaru bergeser, OneUI Deep Sleeping Apps menunda alarm, atau ukuran timeout upload kurang pada video panjang.
-  - **Verification Gate**: Semua 9 skenario uji lapangan lulus dan terdokumentasi di `automation_logs` + catatan hasil uji.
+  - **Verification Gate**: Semua 9 skenario uji lapangan lulus dan terdokumentasi di `automation_logs` + tabel Sign-Off [`Docs/10_PHYSICAL_DEVICE_FIELD_TEST_RUNBOOK.md`](./10_PHYSICAL_DEVICE_FIELD_TEST_RUNBOOK.md).
   - **Security & Anti-Bot Audit Gate**: Verifikasi log `automation_logs` bebas PII, jadwal acak tidak identik antar hari/HP, dan tidak ada file MP4 yatim tersisa pasca `completed`.
   - **Suggested Commit**: `test(android): verify e2e physical device matrix on samsung a53 and a54`
 
-- [ ] **Micro-Step `8.2` — Paket Ops Migrasi VPS Linux 24/7 (Siap Bulan Ke-3)**
-  - **Tujuan & File Target**: Menyiapkan folder `deploy/` (`Caddyfile` / Nginx HTTPS reverse proxy, `docker-compose.prod.yml`, skrip cron `backup_pg.sh` untuk `pg_dump` harian, skrip `update_ytdlp.sh`, panduan `YTDLP_PROXY`) dan dokumentasi migrasi Server URL di Android tanpa recompile.
+- [x] **Micro-Step `8.2` — Paket Ops Migrasi VPS Linux 24/7 (Siap Bulan Ke-3)**
+  - **Tujuan & File Target**: Menyiapkan folder `deploy/` (`Caddyfile` Auto-HTTPS + `flush_interval -1` SSE, `docker-compose.prod.yml` GHCR + Managed PG / `--profile local-postgres`, `deploy/.env.example`, skrip cron `backup_pg.sh`, skrip `update_ytdlp.sh` non-root `PYTHONPATH` override + `--image`, dan `deploy/README.md`), hardening backend produksi (`rate_limit` sebelum `verify_bootstrap_key`, nonaktif `/docs` di `production`, tolak LAN HTTP `BASE_PUBLIC_URL` di `production`, `--proxy-headers --forwarded-allow-ips`), serta validasi `deploy/` pada `repo-guard.yml`.
   - **Pre-Flight Collision Risk**: Port PostgreSQL terekspos ke publik saat pindah VPS atau `yt-dlp` diblokir IP datacenter VPS.
-  - **Verification Gate**: `docker compose -f deploy/docker-compose.prod.yml config` valid; `Caddyfile` & skrip backup tervalidasi sintaksnya.
-  - **Security & Anti-Bot Audit Gate**: HTTPS wajib di VPS, DB tidak terekspos port publik (`127.0.0.1`/internal Docker network saja), CORS & firewall UFW terdokumentasi.
-  - **Suggested Commit**: `ops(deploy): add vps production compose caddy https and backup scripts`
+  - **Verification Gate**: `docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.example config` valid di CI `repo-guard.yml`; `Caddyfile` & skrip bash tervalidasi sintaksnya; seluruh test produksi backend lulus.
+  - **Security & Anti-Bot Audit Gate**: HTTPS wajib di VPS, DB & API tidak terekspos port publik (internal Docker network `172.28.0.0/24` saja), CORS & firewall UFW terdokumentasi.
+  - **Suggested Commit**: `chore(ops): add vps production deploy stack caddy https and maintenance scripts`
 
-- [ ] **Micro-Step `8.3` — Signed Release APK Pipeline (`release.yml`) & Audit Keamanan Akhir**
-  - **Tujuan & File Target**: Memperbarui [`.github/workflows/release.yml`](../.github/workflows/release.yml) untuk membangun **signed `assembleRelease`** (R8/ProGuard aktif, keystore dari GitHub Secrets) alih-alih `assembleDebug`, ditambah audit keamanan & anti-bot final seluruh repositori sebelum rilis tag `v1.0.0`.
+- [x] **Micro-Step `8.3` — Signed Release APK Pipeline (`release.yml`) & Audit Keamanan Akhir**
+  - **Tujuan & File Target**: Memperbarui `android/app/build.gradle.kts` (signing dari env CI / `android/keystore.properties`, auto-inject `SHOFAST_VERSION_NAME`/`SHOFAST_VERSION_CODE`), memperkuat `proguard-rules.pro` (termasuk `com.shofast.app.data.local.**` / `PairedDeviceSummary`), memperbarui panduan URL Release (`*.ts.net` / `*.local` / `https://`) di `ServerPairingDialog` & `ServerUrlValidator`, menambahkan unsigned `assembleRelease` R8 smoke check di `android-ci.yml`, dan memperbarui [`.github/workflows/release.yml`](../.github/workflows/release.yml) dengan gate Backend + Android, fail-hard 4 GitHub Secrets signing, `apksigner verify` + `.sha256`, serta dukungan pre-release (`vX.Y.Z-rc.N`).
   - **Pre-Flight Collision Risk**: R8/ProGuard menghapus kelas model Ktor/Room/Kotlinx Serialization jika `proguard-rules.pro` belum lengkap.
-  - **Verification Gate**: Uji `./gradlew assembleRelease` lokal dengan rule ProGuard lengkap + verifikasi seluruh CI workflows hijau (`repo-guard`, `backend-ci`, `android-ci`, `release`).
-  - **Security & Anti-Bot Audit Gate**: S7 tertutup total; audit ulang seluruh S1–S10 dan checklist `AGENTS.md` 100% lulus.
-  - **Suggested Commit**: `ci(release): build signed release apk with r8 and final security audit`
+  - **Verification Gate**: `./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease` lokal (termasuk uji signed APK dengan keystore sementara + `apksigner verify`) lulus 100% + validasi seluruh workflow YAML.
+  - **Security & Anti-Bot Audit Gate**: S7 tertutup total; audit ulang seluruh S1–S10 dan checklist `AGENTS.md` 100% lulus. Tag rilis `v1.0.0` ditunda hingga Micro-Step `8.1` selesai di A53 & A54.
+  - **Suggested Commit**: `ci(release): enforce signed release apk gates prerelease tags and r8 smoke check`
 
 ---
 

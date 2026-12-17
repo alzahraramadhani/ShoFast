@@ -26,7 +26,7 @@ flowchart TB
         YTDLP["yt-dlp (TikTok No-Watermark + Local WebP Thumbnail)"]
         FFMPEG["FFmpeg (Metadata Strip, Zero-Drift Anti-Duplicate, Semaphore)"]
         PARSER["Shopee Link Resolver (SSRF-Safe Redirect & Slug Fallback)"]
-        GEMINI["Google Gemini API (gemini-2.5-flash) / Modular LLM"]
+        GEMINI["Google Gemini API (gemini-3.5-flash-lite) / Modular LLM"]
         SCHED["Per-Device Stratified Random Scheduler + Async Batch Worker"]
         TEMP["Temp Video & Thumb Cache (/tmp/shofast_cache)"]
     end
@@ -62,7 +62,7 @@ Berjalan sebagai container Docker (tahap awal bulan 1–3 di **PC Windows lokal*
 - **Ekstraksi TikTok Tanpa Watermark & Thumbnail Lokal**: Menggunakan `yt-dlp` secara async (`--allowed-extractors tiktok --no-playlist --max-filesize`) untuk mengambil video bersih 1080p MP4 serta mengekstrak **thumbnail WebP/JPEG lokal (~25 KB)** agar preview di HP tidak pernah rusak akibat expiry URL CDN TikTok (1–6 jam).
 - **Pipeline Anti-Duplikat FFmpeg (Zero-Drift)**: Menghapus seluruh EXIF/XMP/metadata (`-map_metadata -1`), memodifikasi sidik jari visual/audio tanpa mengubah kecepatan/durasi (`zero-drift audio EQ/volume jitter`), dibatasi oleh `MAX_CONCURRENT_FFMPEG` semaphore dan timeout keras agar bebas OOM.
 - **Resolusi Link Produk Shopee Secara Aman**: Mengikuti redirect HTTP secara aman dan mengekstrak `shop_id`, `item_id`, serta nama produk dari HTML OpenGraph atau fallback slug URL tanpa mengakses private endpoint berproteksi anti-bot.
-- **Generator AI Caption & Hashtag Unik**: Menggunakan `gemini-2.5-flash` dengan `response_schema` JSON ketat dan sanitasi input terhadap *prompt injection*.
+- **Generator AI Caption & Hashtag Unik**: Menggunakan `gemini-3.5-flash-lite` dengan `response_schema` JSON ketat dan sanitasi input terhadap *prompt injection*.
 - **Algoritma Penjadwalan Acak Anti-Bot & Crash-Recoverable Batch**: Menghitung slot waktu acak terstratifikasi **per `target_device_id`** dan memproses batch masal secara asinkron (`202 Accepted`) dengan state per baris tersimpan di tabel `batch_job_items`.
 
 ### 2.2. Managed PostgreSQL 16+ & Sinkronisasi (Tanpa Supabase BaaS)
