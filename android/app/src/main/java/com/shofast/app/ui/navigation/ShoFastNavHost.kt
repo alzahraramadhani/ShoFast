@@ -23,6 +23,8 @@ fun ShoFastNavHost(
     contentPadding: PaddingValues,
     onOpenServerPairing: () -> Unit,
     onOpenPermissionChecker: () -> Unit,
+    dndAppsCount: Int = 0,
+    onOpenDndApps: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     NavHost(
@@ -37,6 +39,8 @@ fun ShoFastNavHost(
             HomeScreen(
                 onOpenPermissionChecker = onOpenPermissionChecker,
                 onOpenServerPairing = onOpenServerPairing,
+                dndAppsCount = dndAppsCount,
+                onOpenDndApps = onOpenDndApps,
                 onNavigateToStudio = {
                     navController.navigate(ShoFastRoutes.STUDIO) {
                         popUpTo(navController.graph.findStartDestination().id) {

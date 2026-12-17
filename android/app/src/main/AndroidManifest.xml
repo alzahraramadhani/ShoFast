@@ -13,6 +13,9 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
 
     <!-- Scoped media access on Android 13+ and legacy Android <= 12 (Docs/05 Section 2) -->
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
@@ -26,6 +29,10 @@
     <!-- Required on Android 11+ (API 30+) to query & launch com.shopee.id via PackageManager -->
     <queries>
         <package android:name="com.shopee.id" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application

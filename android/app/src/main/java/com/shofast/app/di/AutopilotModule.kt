@@ -8,10 +8,12 @@ import com.shofast.app.data.worker.WorkManagerPreDownloadScheduler
 import com.shofast.app.domain.accessibility.AndroidShopeeAutomationBridge
 import com.shofast.app.domain.accessibility.AutopilotStateMachine
 import com.shofast.app.domain.accessibility.ShopeeAutomationBridge
+import com.shofast.app.domain.autopilot.AndroidForegroundAppDetector
 import com.shofast.app.domain.autopilot.AutopilotActionBridge
 import com.shofast.app.domain.autopilot.AutopilotExecutionHandler
 import com.shofast.app.domain.autopilot.AutopilotStateMachineRunner
 import com.shofast.app.domain.autopilot.ExactAlarmScheduler
+import com.shofast.app.domain.autopilot.ForegroundAppDetector
 import com.shofast.app.domain.autopilot.Phase6AutopilotActionBridge
 import com.shofast.app.domain.autopilot.Phase7AutopilotExecutionHandler
 import dagger.Binds
@@ -65,4 +67,10 @@ abstract class AutopilotModule {
     abstract fun bindAutopilotStateMachineRunner(
         impl: AutopilotStateMachine,
     ): AutopilotStateMachineRunner
+
+    @Binds
+    @Singleton
+    abstract fun bindForegroundAppDetector(
+        impl: AndroidForegroundAppDetector,
+    ): ForegroundAppDetector
 }

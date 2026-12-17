@@ -18,6 +18,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.shofast.app.ui.components.DndAppsDialog
 import com.shofast.app.ui.components.FloatingBottomNavBar
 import com.shofast.app.ui.components.PermissionCheckerDialog
 import com.shofast.app.ui.components.ServerPairingDialog
@@ -48,9 +49,11 @@ fun ShoFastAppShell(
     val activeQueueCount by viewModel.activeQueueCount.collectAsStateWithLifecycle()
     val unreadErrorCount by viewModel.unreadErrorCount.collectAsStateWithLifecycle()
     val allLogs by viewModel.allLogs.collectAsStateWithLifecycle()
+    val dndAppsCount by viewModel.dndAppsCount.collectAsStateWithLifecycle()
 
     var showServerPairingDialog by rememberSaveable { mutableStateOf(false) }
     var showPermissionCheckerDialog by rememberSaveable { mutableStateOf(false) }
+    var showDndAppsDialog by rememberSaveable { mutableStateOf(false) }
     var showGlobalLogsSheet by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
@@ -87,8 +90,10 @@ fun ShoFastAppShell(
             ShoFastNavHost(
                 navController = navController,
                 contentPadding = innerPadding,
+                dndAppsCount = dndAppsCount,
                 onOpenServerPairing = { showServerPairingDialog = true },
                 onOpenPermissionChecker = { showPermissionCheckerDialog = true },
+                onOpenDndApps = { showDndAppsDialog = true },
             )
         }
     }
@@ -99,6 +104,10 @@ fun ShoFastAppShell(
 
     if (showPermissionCheckerDialog) {
         PermissionCheckerDialog(onDismiss = { showPermissionCheckerDialog = false })
+    }
+
+    if (showDndAppsDialog) {
+        DndAppsDialog(onDismiss = { showDndAppsDialog = false })
     }
 
     if (showGlobalLogsSheet) {

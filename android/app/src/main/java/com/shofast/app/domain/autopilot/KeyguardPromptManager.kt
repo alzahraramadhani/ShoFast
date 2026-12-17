@@ -118,6 +118,8 @@ class KeyguardPromptManager internal constructor(
         clockProvider = { Instant.now() },
     )
 
+    fun isKeyguardLocked(): Boolean = unlockMonitor.isKeyguardLocked()
+
     suspend fun awaitUnlockOrHandleTimeout(
         item: QueueEntity,
         graceWindowMs: Long = DEFAULT_GRACE_WINDOW_MS,

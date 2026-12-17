@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -98,6 +99,8 @@ fun HomeScreen(
     onNavigateToStudio: () -> Unit,
     onNavigateToBatch: () -> Unit,
     onEditQueueItem: (String) -> Unit,
+    dndAppsCount: Int = 0,
+    onOpenDndApps: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
@@ -137,6 +140,8 @@ fun HomeScreen(
             onNavigateToStudio = onNavigateToStudio,
             onNavigateToBatch = onNavigateToBatch,
             onOpenAllLogs = { showAllLogsSheet = true },
+            dndAppsCount = dndAppsCount,
+            onOpenDndApps = onOpenDndApps,
         )
 
         SnackbarHost(
@@ -176,6 +181,8 @@ internal fun HomeScreenContent(
     onNavigateToStudio: () -> Unit,
     onNavigateToBatch: () -> Unit,
     onOpenAllLogs: () -> Unit,
+    dndAppsCount: Int = 0,
+    onOpenDndApps: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -200,6 +207,14 @@ internal fun HomeScreenContent(
             AccessibilityStatusCard(
                 report = state.permissionReport,
                 onCheckPermissionsClick = onOpenPermissionChecker,
+            )
+        }
+
+        // 1b. Daftar Aplikasi Jangan Ganggu (DND App List)
+        item(key = "dnd_apps_card") {
+            DndAppsCard(
+                selectedCount = dndAppsCount,
+                onClick = onOpenDndApps,
             )
         }
 
@@ -385,6 +400,108 @@ private fun AccessibilityStatusCard(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = "Cek Izin",
+                    tint = ShoFastColors.ShoFastRed,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DndAppsCard(
+    selectedCount: Int,
+    onClick: () -> Unit,
+) {
+    val active = selectedCount > 0
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = ShoFastShapeTokens.Card,
+        color = ShoFastColors.SurfaceWhite,
+        border = BorderStroke(1.dp, ShoFastColors.BorderSubtle),
+        shadowElevation = 2.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (active) ShoFastColors.StatusGreenBg else ShoFastColors.InputBackground,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DoNotDisturbOn,
+                        contentDescription = null,
+                        tint = if (active) ShoFastColors.StatusGreen else ShoFastColors.TextSecondary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Aplikasi Jangan Ganggu",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ShoFastColors.TextPrimary,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(ShoFastShapeTokens.Pill)
+                                .background(
+                                    if (active) ShoFastColors.StatusGreenBg else ShoFastColors.InputBackground,
+                                )
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = if (active) "Aktif • $selectedCount" else "Nonaktif",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) ShoFastColors.StatusGreen else ShoFastColors.TextSecondary,
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (active) {
+                            "Otomatis tunda saat $selectedCount aplikasi penting dibuka"
+                        } else {
+                            "Pilih Mobile Banking, Maps, Kamera, atau Game"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ShoFastColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Atur",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ShoFastColors.ShoFastRed,
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = "Atur Aplikasi Jangan Ganggu",
                     tint = ShoFastColors.ShoFastRed,
                     modifier = Modifier.size(18.dp),
                 )

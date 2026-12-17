@@ -15,6 +15,8 @@ import com.shofast.app.data.security.SecurePrefsManager
 import com.shofast.app.data.worker.PreDownloadScheduler
 import com.shofast.app.domain.autopilot.AutopilotExecutionHandler
 import com.shofast.app.domain.autopilot.AutopilotNotificationHelper
+import com.shofast.app.domain.autopilot.DndAppGateManager
+import com.shofast.app.domain.autopilot.DndAppGateResult
 import com.shofast.app.domain.autopilot.KeyguardGateResult
 import com.shofast.app.domain.autopilot.KeyguardPromptManager
 import com.shofast.app.ui.wake.AndroidWakeScreenController
@@ -60,10 +62,25 @@ class AutopilotForegroundService : Service() {
     @Inject
     lateinit var executionHandler: AutopilotExecutionHandler
 
+    @Inject
+    lateinit var dndAppGateManager: DndAppGateManager
+
     internal var wakeScreenControllerOverride: WakeScreenController? = null
 
     private fun resolveWakeScreenController(): WakeScreenController =
         wakeScreenControllerOverride ?: AndroidWakeScreenController(this)
+
+    private fun resolveDndAppGateManager(): DndAppGateManager? =
+        if (::dndAppGateManager.isInitialized) dndAppGateManager else null
+
+    private fun updateForegroundNotification(sequenceNumber: Long, statusText: String) {
+        val updatedNotif = notificationHelper.buildForegroundServiceNotification(
+            sequenceNumber = sequenceNumber,
+            statusText = statusText,
+        )
+        lastForegroundNotification = updatedNotif
+        runCatching { startForegroundCompat(updatedNotif) }
+    }
 
     private data class QueuedExecution(
         val queueId: String,
@@ -181,7 +198,7 @@ class AutopilotForegroundService : Service() {
         triggerSource: String,
     ): Boolean {
         val currentDeviceId = securePrefs.getDeviceId()?.takeIf { it.isNotBlank() } ?: return false
-        val itemWithProducts = queueDao.getQueueWithProducts(queueId) ?: return false
+        var itemWithProducts = queueDao.getQueueWithProducts(queueId) ?: return false
         val item = itemWithProducts.item
 
         // Strict device ownership & status validation (Anti-Bot + Multi-Device Isolation)
@@ -215,12 +232,39 @@ class AutopilotForegroundService : Service() {
         }
 
         // Update foreground notification with the actual Video #N sequence number
-        val updatedNotif = notificationHelper.buildForegroundServiceNotification(
+        updateForegroundNotification(
             sequenceNumber = item.sequenceNumber,
             statusText = "Menyiapkan eksekusi Video #${item.sequenceNumber}...",
         )
-        lastForegroundNotification = updatedNotif
-        runCatching { startForegroundCompat(updatedNotif) }
+
+        // Pre-wake Do-Not-Disturb App Gate: if unlocked & user is using a DND app (Banking/Maps/Camera/Game),
+        // wait/defer WITHOUT launching WakeActivity or interrupting the user's screen.
+        val dndGate = resolveDndAppGateManager()?.takeIf { it.shouldCheckGate(triggerSource) }
+        if (dndGate != null && !keyguardPromptManager.isKeyguardLocked()) {
+            val preWakeDndResult = dndGate.awaitDndAppClosedOrDefer(
+                item = itemWithProducts.item,
+                triggerSource = triggerSource,
+                onWaitingStatusUpdate = { statusText ->
+                    updateForegroundNotification(itemWithProducts.item.sequenceNumber, statusText)
+                },
+            )
+            when (preWakeDndResult) {
+                is DndAppGateResult.DeferredUntilClosed,
+                is DndAppGateResult.AbortedItemNoLongerEligible,
+                -> return false
+
+                is DndAppGateResult.ClearedAfterWait -> {
+                    itemWithProducts = queueDao.getQueueWithProducts(queueId) ?: return false
+                    if (itemWithProducts.item.status != "ready") return false
+                    updateForegroundNotification(
+                        sequenceNumber = itemWithProducts.item.sequenceNumber,
+                        statusText = "Menyiapkan eksekusi Video #${itemWithProducts.item.sequenceNumber}...",
+                    )
+                }
+
+                is DndAppGateResult.Clear -> Unit
+            }
+        }
 
         // Wake lock-screen cleanly (API 26/27+ compat, no USE_FULL_SCREEN_INTENT) BEFORE
         // KeyguardPromptManager posts the high-priority unlock notification, and auto-finish
@@ -230,7 +274,7 @@ class AutopilotForegroundService : Service() {
 
         // Daily Phone Keyguard Flow (Micro-Step 6.4): wait up to 10m if screen is locked
         val gateResult = try {
-            keyguardPromptManager.awaitUnlockOrHandleTimeout(item)
+            keyguardPromptManager.awaitUnlockOrHandleTimeout(itemWithProducts.item)
         } finally {
             wakeController.dismissWakeActivity()
         }
@@ -239,6 +283,27 @@ class AutopilotForegroundService : Service() {
             is KeyguardGateResult.AlreadyUnlocked,
             is KeyguardGateResult.UnlockedWithinGraceWindow,
             -> {
+                if (gateResult is KeyguardGateResult.UnlockedWithinGraceWindow && dndGate != null) {
+                    val postUnlockDndResult = dndGate.awaitDndAppClosedOrDefer(
+                        item = itemWithProducts.item,
+                        triggerSource = triggerSource,
+                        onWaitingStatusUpdate = { statusText ->
+                            updateForegroundNotification(itemWithProducts.item.sequenceNumber, statusText)
+                        },
+                    )
+                    when (postUnlockDndResult) {
+                        is DndAppGateResult.DeferredUntilClosed,
+                        is DndAppGateResult.AbortedItemNoLongerEligible,
+                        -> return false
+
+                        is DndAppGateResult.ClearedAfterWait -> {
+                            itemWithProducts = queueDao.getQueueWithProducts(queueId) ?: return false
+                            if (itemWithProducts.item.status != "ready") return false
+                        }
+
+                        is DndAppGateResult.Clear -> Unit
+                    }
+                }
                 executionHandler.onReadyToExecute(
                     itemWithProducts = itemWithProducts,
                     triggerSource = triggerSource,
