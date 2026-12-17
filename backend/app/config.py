@@ -12,14 +12,14 @@ _CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
 
 def _is_non_public_production_host(hostname: str) -> bool:
-    """Return True if hostname is localhost, mDNS .local, or a non-public IP literal."""
+    """Return True if hostname is localhost, single-label, mDNS .local, or a non-public IP."""
     host = hostname.strip().lower().rstrip(".")
     if not host or host in {"localhost", "host.docker.internal"} or host.endswith(".local"):
         return True
     try:
         ip_obj = ipaddress.ip_address(host)
     except ValueError:
-        return False
+        return "." not in host
     if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_NETWORK:
         return True
     return (
@@ -30,6 +30,17 @@ def _is_non_public_production_host(hostname: str) -> bool:
         or ip_obj.is_reserved
         or ip_obj.is_multicast
     )
+
+
+def _is_valid_production_forwarded_entry(entry: str) -> bool:
+    """Return True if entry is an explicit IP or non-wildcard CIDR trusted proxy range."""
+    if not entry or entry == "*":
+        return False
+    try:
+        network = ipaddress.ip_network(entry, strict=False)
+    except ValueError:
+        return False
+    return network.prefixlen > 0
 
 
 class Settings(BaseSettings):
@@ -86,6 +97,8 @@ class Settings(BaseSettings):
                 or not parsed.hostname
                 or parsed.username is not None
                 or parsed.password is not None
+                or parsed.query
+                or parsed.fragment
                 or _is_non_public_production_host(parsed.hostname)
             ):
                 raise ValueError(
@@ -98,10 +111,12 @@ class Settings(BaseSettings):
                 for entry in self.forwarded_allow_ips.split(",")
                 if entry.strip()
             ]
-            if not forwarded_entries or "*" in forwarded_entries:
+            if not forwarded_entries or not all(
+                _is_valid_production_forwarded_entry(entry) for entry in forwarded_entries
+            ):
                 raise ValueError(
-                    "forwarded_allow_ips must be explicitly scoped (never '*' or empty) "
-                    "in production"
+                    "forwarded_allow_ips must contain only explicit IP/CIDR ranges "
+                    "(never empty, '*', '0.0.0.0/0', '::/0', or invalid hosts) in production"
                 )
         return self
 

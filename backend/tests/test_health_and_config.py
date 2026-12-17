@@ -133,6 +133,9 @@ def test_production_settings_reject_weak_secrets() -> None:
         "https://10.0.0.5:8000",
         "https://100.88.12.5:8000",
         "https://shofast-pc.local:8000",
+        "https://api",
+        "https://api.shofast.example?foo=bar",
+        "https://api.shofast.example#frag",
         "https://user:pass@api.shofast.example",
         "",
     ],
@@ -156,16 +159,33 @@ def test_production_settings_reject_default_lan_url_when_omitted() -> None:
         )
 
 
-def test_production_settings_reject_wildcard_forwarded_allow_ips() -> None:
+@pytest.mark.parametrize(
+    "bad_forwarded",
+    [
+        "",
+        "   ",
+        "*",
+        "127.0.0.1,*",
+        "0.0.0.0/0",
+        "::/0",
+        "172.28.0.0/24,0.0.0.0/0",
+        "not-an-ip",
+    ],
+)
+def test_production_settings_reject_wildcard_or_invalid_forwarded_allow_ips(
+    bad_forwarded: str,
+) -> None:
     with pytest.raises(ValidationError, match="forwarded_allow_ips"):
         Settings(
             app_env="production",
             base_public_url="https://api.shofast.example",
             admin_bootstrap_key="a" * 32,
             media_signing_secret="b" * 32,
-            forwarded_allow_ips="*",
+            forwarded_allow_ips=bad_forwarded,
         )
 
+
+def test_production_settings_accept_scoped_forwarded_allow_ips() -> None:
     scoped = Settings(
         app_env="production",
         base_public_url="https://api.shofast.example",
