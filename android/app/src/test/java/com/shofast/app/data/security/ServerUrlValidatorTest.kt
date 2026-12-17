@@ -100,4 +100,42 @@ class ServerUrlValidatorTest {
         assertTrue(validator.validate("http://0172.16.0.1:8000") is ServerUrlValidationResult.Invalid)
         assertTrue(validator.validate("http://192.168.01.10:8000") is ServerUrlValidationResult.Invalid)
     }
+
+    @Test
+    fun releasePolicyRejectsCleartextRawLanIpsButAllowsTailscaleLocalAndHttps() {
+        val rejectedInRelease = listOf(
+            "http://192.168.1.10:8000",
+            "http://10.0.0.15:8000",
+            "http://172.20.10.2:8000",
+            "http://100.88.12.5:8000",
+        )
+        for (url in rejectedInRelease) {
+            val result = validator.validate(
+                rawUrl = url,
+                strictHttpsOnly = false,
+                allowCleartextRawIp = false,
+            )
+            assertTrue("Expected release policy rejection for $url", result is ServerUrlValidationResult.Invalid)
+            val invalid = result as ServerUrlValidationResult.Invalid
+            assertTrue(invalid.reason.contains("ts.net", ignoreCase = true))
+        }
+
+        val allowedInRelease = listOf(
+            "https://api.shofast.id",
+            "https://my-pc.tail1234.ts.net",
+            "http://my-pc.tail1234.ts.net:8000",
+            "http://shofast-pc.local:8000",
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+            "http://10.0.2.2:8000",
+        )
+        for (url in allowedInRelease) {
+            val result = validator.validate(
+                rawUrl = url,
+                strictHttpsOnly = false,
+                allowCleartextRawIp = false,
+            )
+            assertTrue("Expected release policy acceptance for $url", result is ServerUrlValidationResult.Valid)
+        }
+    }
 }

@@ -84,7 +84,7 @@ fun ServerPairingDialog(
                     color = ShoFastColors.TextPrimary,
                 )
                 Text(
-                    text = "Hubungkan HP ini (Samsung A53/A54) ke backend FastAPI lokal (Wi-Fi/Tailscale) atau VPS HTTPS.",
+                    text = "Hubungkan HP ini (Samsung A53/A54) ke backend FastAPI melalui HTTPS (VPS / Tailscale Serve *.ts.net) atau DNS lokal (*.ts.net / *.local).",
                     style = MaterialTheme.typography.bodyMedium,
                     color = ShoFastColors.TextSecondary,
                 )
@@ -133,7 +133,14 @@ fun ServerPairingDialog(
                     value = state.serverUrl,
                     onValueChange = viewModel::onServerUrlChanged,
                     label = { Text("Server Base URL") },
-                    placeholder = { Text("http://192.168.1.10:8000 atau https://api.domain.com") },
+                    placeholder = { Text("https://api.domain.com atau https://pc.tailnet.ts.net") },
+                    supportingText = {
+                        Text(
+                            text = "Release APK memakai HTTPS / Tailscale (*.ts.net) / mDNS (*.local), bukan HTTP IP LAN mentah.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ShoFastColors.TextSecondary,
+                        )
+                    },
                     singleLine = true,
                     isError = state.urlError != null,
                     shape = ShoFastShapeTokens.Input,

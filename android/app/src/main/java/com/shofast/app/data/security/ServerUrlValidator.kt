@@ -1,5 +1,6 @@
 package com.shofast.app.data.security
 
+import com.shofast.app.BuildConfig
 import java.net.URI
 import java.util.Locale
 import javax.inject.Inject
@@ -39,6 +40,7 @@ class ServerUrlValidator @Inject constructor() {
     fun validate(
         rawUrl: String,
         strictHttpsOnly: Boolean = false,
+        allowCleartextRawIp: Boolean = BuildConfig.DEBUG,
     ): ServerUrlValidationResult {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) {
@@ -83,7 +85,12 @@ class ServerUrlValidator @Inject constructor() {
             }
             if (!isLocalOrTailscale) {
                 return ServerUrlValidationResult.Invalid(
-                    "HTTP tanpa enkripsi ditolak untuk domain/IP publik. Gunakan HTTPS (mis. https://api.domainmu.com) atau IP LAN/Tailscale."
+                    "HTTP tanpa enkripsi ditolak untuk domain/IP publik. Gunakan HTTPS (mis. https://api.domainmu.com) atau Tailscale (*.ts.net)."
+                )
+            }
+            if (!allowCleartextRawIp && !isReleaseCleartextAllowedHost(host)) {
+                return ServerUrlValidationResult.Invalid(
+                    "Release APK memblokir HTTP pada IP mentah ($host). Gunakan HTTPS (VPS / Tailscale Serve https://*.ts.net), Tailscale MagicDNS (*.ts.net), atau mDNS (*.local)."
                 )
             }
         }
@@ -110,6 +117,20 @@ class ServerUrlValidator @Inject constructor() {
             transportMode = mode,
             warningMessage = warning,
         )
+    }
+
+    /**
+     * Hosts permitted for cleartext HTTP by the Release `res/xml/network_security_config.xml`
+     * (loopback, Android emulator host, mDNS `*.local`, and Tailscale MagicDNS `*.ts.net`).
+     */
+    fun isReleaseCleartextAllowedHost(rawHost: String): Boolean {
+        val host = rawHost.lowercase(Locale.US).trim().removeSurrounding("[", "]").trimEnd('.')
+        return host == "localhost" ||
+            host == "127.0.0.1" ||
+            host == "10.0.2.2" ||
+            host == "host.docker.internal" ||
+            host.endsWith(".local") ||
+            host.endsWith(".ts.net")
     }
 
     fun isLocalLanOrTailscaleHost(rawHost: String): Boolean {
