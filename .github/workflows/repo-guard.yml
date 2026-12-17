@@ -47,6 +47,7 @@ jobs:
               r"(^|/)\.env$",
               r"(^|/)\.env\.(?!example$).+",
               r"\.(jks|keystore|p12|pfx|pem|key)$",
+              r"(^|/)keystore\.properties$",
               r"(^|/)local\.properties$",
               r"\.(mp4|mkv|mov|avi|webm|apk|aab)$",
           ]

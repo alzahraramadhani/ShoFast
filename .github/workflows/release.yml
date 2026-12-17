@@ -1,4 +1,4 @@
-name: CD Release (Docker GHCR & GitHub Release APK)
+name: CD Release (Docker GHCR & Signed Release APK)
 
 on:
   push:
@@ -7,60 +7,182 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "SemVer release tag (e.g. v1.0.0 or v1.0.0-rc.1)"
         required: true
-        default: "v0.1.0"
+        default: "v1.0.0-rc.1"
 
 permissions:
   contents: write
   packages: write
 
 jobs:
-  build-backend-image:
-    name: Build & Push Backend Docker Image (GHCR)
+  validate-release-tag:
+    name: Validate SemVer Release Tag & Version Code
     runs-on: ubuntu-latest
     outputs:
-      image_published: ${{ steps.check_docker.outputs.exists }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      major_minor: ${{ steps.meta.outputs.major_minor }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+    steps:
+      - name: Parse SemVer tag and compute monotonic Android versionCode
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW_TAG="$INPUT_TAG"
+          else
+            RAW_TAG="$REF_NAME"
+          fi
+
+          if [[ ! "$RAW_TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
+            echo "ERROR: Invalid SemVer tag '$RAW_TAG'. Expected vX.Y.Z or vX.Y.Z-prerelease (e.g. v1.0.0-rc.1)."
+            exit 1
+          fi
+
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+          PRERELEASE="${BASH_REMATCH[4]}"
+
+          if (( 10#$MAJOR > 2000 || 10#$MINOR > 99 || 10#$PATCH > 99 )); then
+            echo "ERROR: Version components out of Android versionCode bounds (major<=2000, minor<=99, patch<=99)."
+            exit 1
+          fi
+
+          if [ -n "$PRERELEASE" ]; then
+            IS_PRERELEASE="true"
+            if [[ "$PRERELEASE" =~ ^-rc\.([0-9]+)$ ]]; then
+              N=$((10#${BASH_REMATCH[1]}))
+              OFFSET=$(( 50 + (N > 48 ? 48 : N) ))
+            elif [[ "$PRERELEASE" =~ ^-beta\.([0-9]+)$ ]]; then
+              N=$((10#${BASH_REMATCH[1]}))
+              OFFSET=$(( 25 + (N > 24 ? 24 : N) ))
+            elif [[ "$PRERELEASE" =~ ^-alpha\.([0-9]+)$ ]]; then
+              N=$((10#${BASH_REMATCH[1]}))
+              OFFSET=$(( 1 + (N > 23 ? 23 : N) ))
+            else
+              OFFSET=10
+            fi
+          else
+            IS_PRERELEASE="false"
+            OFFSET=99
+          fi
+
+          VERSION="${MAJOR}.${MINOR}.${PATCH}${PRERELEASE}"
+          VERSION_CODE=$(( 10#$MAJOR * 1000000 + 10#$MINOR * 10000 + 10#$PATCH * 100 + OFFSET ))
+
+          echo "Resolved release metadata: tag=$RAW_TAG version=$VERSION is_prerelease=$IS_PRERELEASE version_code=$VERSION_CODE"
+          echo "tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "major_minor=${MAJOR}.${MINOR}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+
+  verify-backend:
+    name: Release Gate — Backend Ruff, Alembic & Pytest
+    runs-on: ubuntu-latest
+    needs: [validate-release-tag]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: shofast
+          POSTGRES_PASSWORD: shofast_ci_password
+          POSTGRES_DB: shofast_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check if backend Dockerfile exists
-        id: check_docker
-        run: |
-          if [ -f "backend/Dockerfile" ]; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "backend/requirements.txt"
 
-      - name: Resolve & validate release version
-        if: steps.check_docker.outputs.exists == 'true'
-        id: release_meta
+      - name: Install FFmpeg & Python dependencies
+        working-directory: backend
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            RAW_TAG="${{ github.event.inputs.tag_name }}"
-          else
-            RAW_TAG="${GITHUB_REF_NAME}"
-          fi
-          if [[ ! "$RAW_TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            echo "ERROR: Invalid SemVer tag '$RAW_TAG'. Expected format vX.Y.Z"
-            exit 1
-          fi
-          MAJOR="${BASH_REMATCH[1]}"
-          MINOR="${BASH_REMATCH[2]}"
-          PATCH="${BASH_REMATCH[3]}"
-          echo "tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
-          echo "version=${MAJOR}.${MINOR}.${PATCH}" >> "$GITHUB_OUTPUT"
-          echo "major_minor=${MAJOR}.${MINOR}" >> "$GITHUB_OUTPUT"
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install "ruff>=0.6,<1.0" "pytest>=8.0,<9.0" "pytest-asyncio>=0.24,<1.0" "httpx>=0.27,<1.0"
+
+      - name: Run Ruff linter
+        working-directory: backend
+        run: ruff check app tests
+
+      - name: Run Alembic migration round-trip
+        working-directory: backend
+        env:
+          APP_ENV: test
+          DATABASE_URL: postgresql+asyncpg://shofast:shofast_ci_password@localhost:5432/shofast_test
+        run: |
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+
+      - name: Run Pytest suite
+        working-directory: backend
+        env:
+          APP_ENV: test
+          DATABASE_URL: postgresql+asyncpg://shofast:shofast_ci_password@localhost:5432/shofast_test
+          DB_POOL_PRE_PING: "true"
+          DB_POOL_RECYCLE: "300"
+          ADMIN_BOOTSTRAP_KEY: ci-test-bootstrap-key-0123456789abcdef
+          MEDIA_SIGNING_SECRET: ci-test-signing-secret-0123456789abcdef
+          GEMINI_API_KEY: ci-dummy-gemini-key
+          TEMP_VIDEO_DIR: /tmp/shofast_ci_cache
+        run: pytest -v --tb=short
+
+  verify-android:
+    name: Release Gate — Android Lint & Unit Tests
+    runs-on: ubuntu-latest
+    needs: [validate-release-tag]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android Lint & Unit Tests
+        working-directory: android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew lintDebug testDebugUnitTest --stacktrace
+
+  build-backend-image:
+    name: Build & Push Backend Docker Image (GHCR)
+    runs-on: ubuntu-latest
+    needs: [validate-release-tag, verify-backend]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Set lowercase repository owner for GHCR
-        if: steps.check_docker.outputs.exists == 'true'
         id: repo_meta
         run: echo "owner_lc=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GitHub Container Registry
-        if: steps.check_docker.outputs.exists == 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -68,18 +190,16 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Extract Docker metadata
-        if: steps.check_docker.outputs.exists == 'true'
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ steps.repo_meta.outputs.owner_lc }}/shofast-backend
           tags: |
-            type=raw,value=${{ steps.release_meta.outputs.version }}
-            type=raw,value=${{ steps.release_meta.outputs.major_minor }}
-            type=raw,value=latest
+            type=raw,value=${{ needs.validate-release-tag.outputs.version }}
+            type=raw,value=${{ needs.validate-release-tag.outputs.major_minor }},enable=${{ needs.validate-release-tag.outputs.is_prerelease == 'false' }}
+            type=raw,value=latest,enable=${{ needs.validate-release-tag.outputs.is_prerelease == 'false' }}
 
       - name: Build and push Backend Docker image
-        if: steps.check_docker.outputs.exists == 'true'
         uses: docker/build-push-action@v6
         with:
           context: ./backend
@@ -88,86 +208,126 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
 
   build-android-apk:
-    name: Build Android APK for Release
+    name: Build Signed Android Release APK (R8)
     runs-on: ubuntu-latest
-    outputs:
-      apk_built: ${{ steps.check_android.outputs.exists }}
+    needs: [validate-release-tag, verify-android]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check if Android project exists
-        id: check_android
+      - name: Verify all 4 Android signing GitHub Secrets are configured (Strict S7)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -f "android/gradlew" ]; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+          MISSING=()
+          [ -z "$ANDROID_KEYSTORE_BASE64" ] && MISSING+=("ANDROID_KEYSTORE_BASE64")
+          [ -z "$ANDROID_KEYSTORE_PASSWORD" ] && MISSING+=("ANDROID_KEYSTORE_PASSWORD")
+          [ -z "$ANDROID_KEY_ALIAS" ] && MISSING+=("ANDROID_KEY_ALIAS")
+          [ -z "$ANDROID_KEY_PASSWORD" ] && MISSING+=("ANDROID_KEY_PASSWORD")
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "ERROR: Missing required Android Release signing GitHub Secret(s): ${MISSING[*]}"
+            echo "Refusing to fall back to Debug or unsigned APK (Security Audit S7)."
+            exit 1
           fi
+          echo "All 4 Android Release signing secrets are present."
 
-      - name: Set up JDK 17
-        if: steps.check_android.outputs.exists == 'true'
+      - name: Decode Release Keystore to runner temp directory
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/shofast-release.jks"
+          chmod 600 "$RUNNER_TEMP/shofast-release.jks"
+          test -s "$RUNNER_TEMP/shofast-release.jks"
+
+      - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
           java-version: "17"
 
       - name: Setup Gradle
-        if: steps.check_android.outputs.exists == 'true'
         uses: gradle/actions/setup-gradle@v4
 
-      # TODO (Micro-Step 8.3): switch to signed assembleRelease once Android keystore GitHub Secrets are configured.
-      - name: Build Debug APK
-        if: steps.check_android.outputs.exists == 'true'
+      - name: Build Signed Release APK (R8/ProGuard)
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/shofast-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SHOFAST_VERSION_NAME: ${{ needs.validate-release-tag.outputs.version }}
+          SHOFAST_VERSION_CODE: ${{ needs.validate-release-tag.outputs.version_code }}
         run: |
           chmod +x ./gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleRelease --stacktrace
 
-      - name: Upload APK for Release job
-        if: steps.check_android.outputs.exists == 'true'
+      - name: Verify APK signature, rename release artifact & generate SHA-256
+        env:
+          RELEASE_TAG: ${{ needs.validate-release-tag.outputs.tag }}
+        run: |
+          SIGNED_APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$SIGNED_APK" ]; then
+            echo "ERROR: Expected signed APK not found at $SIGNED_APK"
+            exit 1
+          fi
+
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found in Android SDK build-tools."
+            exit 1
+          fi
+          "$APKSIGNER" verify --print-certs "$SIGNED_APK"
+
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          OUT_NAME="shofast-${RELEASE_TAG}-release.apk"
+          cp "$SIGNED_APK" "$RUNNER_TEMP/release-assets/$OUT_NAME"
+          (cd "$RUNNER_TEMP/release-assets" && sha256sum "$OUT_NAME" > "${OUT_NAME}.sha256")
+          cat "$RUNNER_TEMP/release-assets/${OUT_NAME}.sha256"
+
+      - name: Wipe temporary keystore from runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/shofast-release.jks"
+
+      - name: Upload Signed Release APK & Checksum
         uses: actions/upload-artifact@v4
         with:
           name: release-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: |
+            ${{ runner.temp }}/release-assets/*.apk
+            ${{ runner.temp }}/release-assets/*.apk.sha256
+          if-no-files-found: error
 
   publish-github-release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: [build-backend-image, build-android-apk]
+    needs: [validate-release-tag, build-backend-image, build-android-apk]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download APK artifact if built
-        if: needs.build-android-apk.outputs.apk_built == 'true'
+      - name: Download Signed Release APK & Checksum
         uses: actions/download-artifact@v4
         with:
           name: release-apk
           path: ./release-assets
 
-      - name: Determine release tag
-        id: tag
+      - name: Verify release assets before publishing
         run: |
-          mkdir -p ./release-assets
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            RAW_TAG="${{ github.event.inputs.tag_name }}"
-          else
-            RAW_TAG="${GITHUB_REF_NAME}"
-          fi
-          if [[ ! "$RAW_TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            echo "ERROR: Invalid SemVer tag '$RAW_TAG'. Expected format vX.Y.Z"
-            exit 1
-          fi
-          echo "name=$RAW_TAG" >> "$GITHUB_OUTPUT"
+          ls -la ./release-assets
+          (cd ./release-assets && sha256sum -c *.sha256)
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.tag.outputs.name }}
-          name: "ShoFast ${{ steps.tag.outputs.name }}"
+          tag_name: ${{ needs.validate-release-tag.outputs.tag }}
+          name: "ShoFast ${{ needs.validate-release-tag.outputs.tag }}"
+          prerelease: ${{ needs.validate-release-tag.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
           files: |
             ./release-assets/*.apk
+            ./release-assets/*.apk.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
