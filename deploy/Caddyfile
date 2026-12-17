@@ -1,0 +1,39 @@
+{
+    email {$CADDY_ACME_EMAIL}
+}
+
+{$SHOFAST_DOMAIN} {
+    request_body {
+        max_size 20MB
+    }
+
+    header {
+        -Server
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "no-referrer"
+    }
+
+    # Server-Sent Events (SSE): disable buffering & compression so live updates stream immediately
+    handle /api/v1/events/* {
+        reverse_proxy api:8000 {
+            flush_interval -1
+            transport http {
+                read_timeout 0
+                write_timeout 0
+            }
+        }
+    }
+
+    # Standard REST API & HTTP Range video/thumbnail streaming
+    handle {
+        encode zstd gzip
+        reverse_proxy api:8000 {
+            transport http {
+                read_timeout 180s
+                write_timeout 180s
+            }
+        }
+    }
+}

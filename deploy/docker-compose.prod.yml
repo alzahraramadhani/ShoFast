@@ -1,0 +1,98 @@
+# ShoFast VPS Production Stack (Caddy Auto-HTTPS + GHCR FastAPI + Managed PostgreSQL)
+#
+# Primary mode (Managed PostgreSQL - Neon / Railway with ?sslmode=require):
+#   docker compose -f deploy/docker-compose.prod.yml up -d
+#
+# Optional self-hosted PostgreSQL fallback (internal Docker network only, never exposed publicly):
+#   docker compose -f deploy/docker-compose.prod.yml --profile local-postgres up -d
+
+services:
+  caddy:
+    image: caddy:2.8-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SHOFAST_DOMAIN: ${SHOFAST_DOMAIN:?Set SHOFAST_DOMAIN in deploy/.env}
+      CADDY_ACME_EMAIL: ${CADDY_ACME_EMAIL:?Set CADDY_ACME_EMAIL in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - shofast_internal
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    restart: unless-stopped
+
+  api:
+    image: ghcr.io/alzahraramadhani/shofast-backend:${SHOFAST_IMAGE_TAG:-latest}
+    expose:
+      - "8000"
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      APP_ENV: production
+      TEMP_VIDEO_DIR: /tmp/shofast_cache
+      PYTHONPATH: /app/ytdlp_override
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.28.0.0/24,127.0.0.1}
+      DB_POOL_PRE_PING: ${DB_POOL_PRE_PING:-true}
+      DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-300}
+    volumes:
+      - shofast_video_cache:/tmp/shofast_cache
+      - shofast_ytdlp_override:/app/ytdlp_override
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    networks:
+      - shofast_internal
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1536m
+    cpus: 2.0
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    profiles:
+      - local-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-shofast}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-strong-pg-password}
+      POSTGRES_DB: ${POSTGRES_DB:-shofast}
+    volumes:
+      - shofast_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-shofast} -d ${POSTGRES_DB:-shofast}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - shofast_internal
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    restart: unless-stopped
+
+networks:
+  shofast_internal:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+volumes:
+  caddy_data:
+  caddy_config:
+  shofast_video_cache:
+  shofast_ytdlp_override:
+  shofast_pg_data:
