@@ -231,6 +231,8 @@ class AutopilotStateMachine internal constructor(
             var tappedVideoTab = false
             var tappedCreateButton = false
             var dismissedPopupCount = 0
+            var unmatchedNonHomePolls = 0
+            var backRecoveryCount = 0
 
             while (true) {
                 yield()
@@ -245,13 +247,15 @@ class AutopilotStateMachine internal constructor(
                     return@withTimeoutOrNull true
                 }
 
-                // Dismiss blocking promo/voucher/ad popup before navigating
+                // Dismiss blocking promo/voucher/ad popup (text/id match or structural visual X icon)
                 if (dismissedPopupCount < MAX_PROMO_POPUP_DISMISSALS) {
-                    val popupClose = NodeFinder.findFirst(snapshot, ShopeeSelectorRegistry.PROMO_POPUP_DISMISS)
-                    if (popupClose != null) {
+                    val popupCloseTarget = NodeFinder.findFirst(snapshot, ShopeeSelectorRegistry.PROMO_POPUP_DISMISS)?.actionTarget
+                        ?: NodeFinder.findVisualPromoPopupCloseButton(snapshot)
+                    if (popupCloseTarget != null) {
                         humanDelayAndCheckCaptcha()
-                        safeClickNode(popupClose.actionTarget)
+                        safeClickNode(popupCloseTarget)
                         dismissedPopupCount++
+                        unmatchedNonHomePolls = 0
                         // Reset tap flags in case a late popup intercepted a previous tap
                         tappedVideoTab = false
                         tappedCreateButton = false
@@ -264,6 +268,7 @@ class AutopilotStateMachine internal constructor(
                 if (!tappedCreateButton) {
                     val createBtn = NodeFinder.findFirst(snapshot, ShopeeSelectorRegistry.VIDEO_CREATE_BUTTON)
                     if (createBtn != null) {
+                        unmatchedNonHomePolls = 0
                         humanDelayAndCheckCaptcha()
                         if (safeClickNode(createBtn.actionTarget)) {
                             tappedCreateButton = true
@@ -277,6 +282,7 @@ class AutopilotStateMachine internal constructor(
                 if (!tappedVideoTab) {
                     val videoTab = NodeFinder.findFirst(snapshot, ShopeeSelectorRegistry.HOME_VIDEO_TAB)
                     if (videoTab != null) {
+                        unmatchedNonHomePolls = 0
                         humanDelayAndCheckCaptcha()
                         if (safeClickNode(videoTab.actionTarget)) {
                             tappedVideoTab = true
@@ -284,6 +290,25 @@ class AutopilotStateMachine internal constructor(
                         bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
                         continue
                     }
+                }
+
+                // Recover from full-screen Shopee promo/landing pages (e.g. "Panen Komisi Video EKSTRA +5%")
+                // that hijacked launch outside home_view and lack any Video/Create/X node
+                val onHomeContainer = hasShopeeHomeViewContainer(snapshot)
+                if (!onHomeContainer && backRecoveryCount < MAX_PROMO_BACK_RECOVERIES) {
+                    unmatchedNonHomePolls++
+                    if (unmatchedNonHomePolls >= 2) {
+                        humanDelayAndCheckCaptcha()
+                        safePerformBack()
+                        backRecoveryCount++
+                        unmatchedNonHomePolls = 0
+                        tappedVideoTab = false
+                        tappedCreateButton = false
+                        bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
+                        continue
+                    }
+                } else {
+                    unmatchedNonHomePolls = 0
                 }
 
                 // If create was tapped and we're waiting for camera/gallery to render
@@ -911,6 +936,12 @@ class AutopilotStateMachine internal constructor(
         return !stillOnPostDetails && returnedToShopeeFeed
     }
 
+    private fun hasShopeeHomeViewContainer(snapshot: UiNodeSnapshot): Boolean =
+        snapshot.flattenPreOrder().any { node ->
+            val resId = node.viewIdResourceName?.lowercase().orEmpty()
+            resId.endsWith(":id/home_view") || resId == "home_view" || resId.endsWith("/home_view")
+        }
+
     private fun buildWatchdogFailure(
         stepName: String,
         reason: String,
@@ -926,7 +957,8 @@ class AutopilotStateMachine internal constructor(
     companion object {
         const val TOTAL_STEPS = OverlayCountdownManager.TOTAL_AUTOPILOT_STEPS
         const val MAX_PRODUCTS_PER_VIDEO = 6
-        private const val MAX_PROMO_POPUP_DISMISSALS = 3
+        private const val MAX_PROMO_POPUP_DISMISSALS = 5
+        private const val MAX_PROMO_BACK_RECOVERIES = 2
 
         const val STEP_STATE_1_LAUNCH_SHOPEE = "STATE_1_LAUNCH_SHOPEE"
         const val STEP_STATE_2_PICK_GALLERY_VIDEO = "STATE_2_PICK_GALLERY_VIDEO"

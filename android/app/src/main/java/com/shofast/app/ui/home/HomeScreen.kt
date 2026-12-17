@@ -23,7 +23,9 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -58,7 +60,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -83,6 +87,7 @@ import com.shofast.app.ui.common.ShoFastFormatters
 import com.shofast.app.ui.theme.ShoFastColors
 import com.shofast.app.ui.theme.ShoFastShapeTokens
 import com.shofast.app.ui.theme.ShoFastTheme
+import kotlinx.coroutines.delay
 import java.io.File
 import java.time.Instant
 
@@ -960,8 +965,17 @@ private fun RecentActivityRow(
     nowInstant: Instant,
     onClick: () -> Unit,
 ) {
+    val clipboardManager = LocalClipboardManager.current
+    var copied by remember(log.id) { mutableStateOf(false) }
     val visual = logStatusVisual(log.status)
     val safeMessage = remember(log.message) { LogRedactor.redact(log.message) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(2_000L)
+            copied = false
+        }
+    }
 
     Row(
         modifier = Modifier
@@ -1016,6 +1030,22 @@ private fun RecentActivityRow(
                     color = ShoFastColors.TextMicro,
                 )
             }
+        }
+        IconButton(
+            onClick = {
+                clipboardManager.setText(
+                    AnnotatedString(formatLogForClipboard(log = log, nowInstant = nowInstant)),
+                )
+                copied = true
+            },
+            modifier = Modifier.size(32.dp),
+        ) {
+            Icon(
+                imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                contentDescription = "Salin log",
+                tint = if (copied) ShoFastColors.StatusGreen else ShoFastColors.TextSecondary,
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }

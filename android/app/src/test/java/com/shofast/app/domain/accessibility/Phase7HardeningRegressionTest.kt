@@ -16,10 +16,13 @@ import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
 import com.shofast.app.data.local.CanonicalTimestamp
 import com.shofast.app.data.local.DeviceSettingsEntity
+import com.shofast.app.data.local.LogEntity
 import com.shofast.app.data.local.ProductEntity
 import com.shofast.app.data.local.QueueEntity
 import com.shofast.app.data.local.QueueItemWithProducts
 import com.shofast.app.data.local.ShoFastDatabase
+import com.shofast.app.ui.home.formatLogForClipboard
+import com.shofast.app.ui.queue.formatQueueErrorForClipboard
 import com.shofast.app.data.media.MediaStoreHelper
 import com.shofast.app.data.media.MediaStorePlatformAdapter
 import com.shofast.app.data.remote.ShoFastApiClient
@@ -796,5 +799,305 @@ class Phase7HardeningRegressionTest {
         val dumpBytes = savedLog.debugNodeDump!!.toByteArray(Charsets.UTF_8).size
         assertFalse("Long digits must be redacted at repository boundary", savedLog.debugNodeDump!!.contains("987654321"))
         assertTrue("Repository debugNodeDump must stay <= 4096 UTF-8 bytes, got $dumpBytes", dumpBytes <= 4096)
+    }
+
+    @Test
+    fun findVisualPromoPopupCloseButtonMatchesExactLiveA53PopupAndTopRightVariantWithoutFalsePositives() {
+        // 1. Exact Samsung A53 live dump structure (banner=[121,706,959,1823], unlabeled X=[489,1874,591,1975])
+        val liveA53PopupTree = UiNodeSnapshot(
+            nodePath = "0",
+            className = "android.widget.FrameLayout",
+            bounds = NodeBounds(0, 0, 1080, 2400),
+            children = listOf(
+                UiNodeSnapshot(
+                    nodePath = "0.0",
+                    className = "android.view.ViewGroup",
+                    bounds = NodeBounds(0, 0, 1080, 2358),
+                    children = listOf(
+                        UiNodeSnapshot(
+                            nodePath = "0.0.0",
+                            className = "android.view.ViewGroup",
+                            isClickable = true,
+                            bounds = NodeBounds(121, 706, 959, 1823),
+                            children = listOf(
+                                UiNodeSnapshot(
+                                    nodePath = "0.0.0.0",
+                                    className = "android.widget.ImageView",
+                                    bounds = NodeBounds(121, 706, 959, 1823),
+                                ),
+                            ),
+                        ),
+                        UiNodeSnapshot(
+                            nodePath = "0.0.1",
+                            className = "android.widget.ImageView",
+                            isClickable = false,
+                            bounds = NodeBounds(489, 1874, 591, 1975),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val matchedBelow = NodeFinder.findVisualPromoPopupCloseButton(liveA53PopupTree)
+        assertNotNull("Must detect unlabeled X icon below A53 ad banner", matchedBelow)
+        assertEquals("0.0.1", matchedBelow!!.nodePath)
+        assertEquals(NodeBounds(489, 1874, 591, 1975), matchedBelow.bounds)
+
+        // 2. Top-right corner X button variant inside compact clickable wrapper
+        val topRightPopupTree = UiNodeSnapshot(
+            nodePath = "0",
+            className = "android.widget.FrameLayout",
+            bounds = NodeBounds(0, 0, 1080, 2400),
+            children = listOf(
+                UiNodeSnapshot(
+                    nodePath = "0.0",
+                    className = "android.view.ViewGroup",
+                    bounds = NodeBounds(120, 620, 960, 1620),
+                    children = listOf(
+                        UiNodeSnapshot(
+                            nodePath = "0.0.0",
+                            className = "android.widget.ImageView",
+                            bounds = NodeBounds(120, 620, 960, 1620),
+                        ),
+                    ),
+                ),
+                UiNodeSnapshot(
+                    nodePath = "0.1",
+                    className = "android.view.ViewGroup",
+                    isClickable = true,
+                    bounds = NodeBounds(880, 630, 952, 702),
+                    children = listOf(
+                        UiNodeSnapshot(
+                            nodePath = "0.1.0",
+                            className = "android.widget.ImageView",
+                            isClickable = false,
+                            bounds = NodeBounds(892, 642, 940, 690),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val matchedTopRight = NodeFinder.findVisualPromoPopupCloseButton(topRightPopupTree)
+        assertNotNull("Must detect unlabeled top-right X icon on ad banner", matchedTopRight)
+        assertEquals("0.1", matchedTopRight!!.nodePath)
+
+        // 3. Normal screen without floating ad popup (wide feed card + small avatar icon) must return null
+        val normalFeedTree = UiNodeSnapshot(
+            nodePath = "0",
+            className = "android.widget.FrameLayout",
+            bounds = NodeBounds(0, 0, 1080, 2400),
+            children = listOf(
+                UiNodeSnapshot(
+                    nodePath = "0.0",
+                    className = "android.view.ViewGroup",
+                    bounds = NodeBounds(0, 245, 1080, 1400),
+                    children = listOf(
+                        UiNodeSnapshot(
+                            nodePath = "0.0.0",
+                            className = "android.widget.ImageView",
+                            bounds = NodeBounds(0, 245, 1080, 1400),
+                        ),
+                    ),
+                ),
+                UiNodeSnapshot(
+                    nodePath = "0.1",
+                    className = "android.widget.ImageView",
+                    bounds = NodeBounds(489, 1420, 591, 1520),
+                ),
+            ),
+        )
+        assertNull(
+            "Full-width feed card must NOT be misclassified as a centered ad popup",
+            NodeFinder.findVisualPromoPopupCloseButton(normalFeedTree),
+        )
+    }
+
+    @Test
+    fun state1DismissesUnlabeledVisualAdPopupAndRecoversFromFullscreenPromoViaBack() = runBlocking {
+        var screen = "HOME_VISUAL_POPUP"
+        val clickedPaths = CopyOnWriteArrayList<String>()
+        val backCount = AtomicInteger(0)
+
+        val bridge = object : ShopeeAutomationBridge {
+            override fun isServiceConnected(): Boolean = true
+            override fun launchShopeeApp(): Boolean = true
+            override fun getCurrentSnapshot(): UiNodeSnapshot = when (screen) {
+                "HOME_VISUAL_POPUP" -> UiNodeSnapshot(
+                    nodePath = "0",
+                    className = "android.widget.FrameLayout",
+                    bounds = NodeBounds(0, 0, 1080, 2400),
+                    children = listOf(
+                        UiNodeSnapshot(
+                            nodePath = "0.0",
+                            className = "android.widget.RelativeLayout",
+                            viewIdResourceName = "com.shopee.id:id/home_view",
+                            bounds = NodeBounds(0, 0, 1080, 2400),
+                            children = listOf(
+                                UiNodeSnapshot(
+                                    nodePath = "0.0.0",
+                                    className = "android.view.ViewGroup",
+                                    isClickable = true,
+                                    bounds = NodeBounds(121, 706, 959, 1823),
+                                    children = listOf(
+                                        UiNodeSnapshot(
+                                            nodePath = "0.0.0.0",
+                                            className = "android.widget.ImageView",
+                                            bounds = NodeBounds(121, 706, 959, 1823),
+                                        ),
+                                    ),
+                                ),
+                                UiNodeSnapshot(
+                                    nodePath = "0.0.1",
+                                    className = "android.widget.ImageView",
+                                    isClickable = false,
+                                    bounds = NodeBounds(489, 1874, 591, 1975),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+
+                "FULLSCREEN_PROMO" -> UiNodeSnapshot(
+                    nodePath = "0",
+                    className = "android.widget.FrameLayout",
+                    bounds = NodeBounds(0, 0, 1080, 2400),
+                    children = listOf(
+                        UiNodeSnapshot(
+                            nodePath = "0.0",
+                            className = "android.widget.TextView",
+                            text = "Panen Komisi Video EKSTRA +5%",
+                            bounds = NodeBounds(135, 132, 996, 200),
+                        ),
+                    ),
+                )
+
+                "HOME_CLEAN" -> UiNodeSnapshot(
+                    nodePath = "0",
+                    className = "android.widget.FrameLayout",
+                    bounds = NodeBounds(0, 0, 1080, 2400),
+                    children = listOf(
+                        UiNodeSnapshot(
+                            nodePath = "0.0",
+                            className = "android.widget.RelativeLayout",
+                            viewIdResourceName = "com.shopee.id:id/home_view",
+                            bounds = NodeBounds(0, 0, 1080, 2400),
+                            children = listOf(
+                                UiNodeSnapshot(
+                                    nodePath = "0.0.0",
+                                    className = "android.widget.TextView",
+                                    text = "Live & Video",
+                                    isClickable = true,
+                                    bounds = NodeBounds(420, 2140, 620, 2240),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+
+                "VIDEO_FEED" -> UiNodeSnapshot(
+                    nodePath = "0",
+                    children = listOf(
+                        UiNodeSnapshot(
+                            nodePath = "0.0",
+                            className = "android.widget.TextView",
+                            text = "Buat Video",
+                            isClickable = true,
+                        ),
+                    ),
+                )
+
+                else -> UiNodeSnapshot(
+                    nodePath = "0",
+                    children = listOf(
+                        UiNodeSnapshot(
+                            nodePath = "0.0",
+                            className = "android.widget.TextView",
+                            text = "Galeri",
+                            isClickable = true,
+                        ),
+                    ),
+                )
+            }
+
+            override suspend fun clickNode(node: UiNodeSnapshot): Boolean {
+                clickedPaths.add("$screen:${node.nodePath}")
+                when (screen) {
+                    "HOME_VISUAL_POPUP" -> if (node.nodePath == "0.0.1") screen = "FULLSCREEN_PROMO"
+                    "HOME_CLEAN" -> if (node.text == "Live & Video") screen = "VIDEO_FEED"
+                    "VIDEO_FEED" -> if (node.text == "Buat Video") screen = "CAMERA"
+                }
+                return true
+            }
+
+            override suspend fun tapBoundsWithJitter(bounds: NodeBounds): Boolean = true
+            override suspend fun setTextOnNode(node: UiNodeSnapshot, text: String): Boolean = true
+            override fun performBack(): Boolean {
+                backCount.incrementAndGet()
+                if (screen == "FULLSCREEN_PROMO") {
+                    screen = "HOME_CLEAN"
+                }
+                return true
+            }
+
+            override fun performHome(): Boolean = true
+            override suspend fun awaitNextScreenUpdate(timeoutMs: Long) {}
+        }
+
+        val sm = AutopilotStateMachine(
+            bridge = bridge,
+            humanizer = Humanizer(SecureRandom()) {},
+            mediaStoreHelper = mediaStoreHelper,
+            repository = repository,
+            timeouts = StateMachineTimeouts(state1LaunchShopeeMs = 3_000L, pollIntervalMs = 10L),
+        )
+
+        val failure = sm.runState1LaunchShopee()
+        assertNull("STATE_1 must dismiss visual X popup and Back out of fullscreen promo, got $failure", failure)
+        assertTrue("Expected unlabeled popup X (0.0.1) to be clicked", clickedPaths.contains("HOME_VISUAL_POPUP:0.0.1"))
+        assertEquals(1, backCount.get())
+        assertEquals("CAMERA", screen)
+    }
+
+    @Test
+    fun formatLogForClipboardAndFormatQueueErrorForClipboardIncludeTitleAndRedactedBody() {
+        val now = Instant.parse("2026-12-17T07:20:00Z")
+        val log = LogEntity(
+            id = "log-copy-1",
+            deviceId = "dev-a53",
+            queueItemId = "q-35",
+            stepName = "STATE_1_LAUNCH_SHOPEE",
+            status = "error",
+            message = "Watchdog timeout hubungi +62 812-9999-8888 saldo Rp 150.000",
+            debugNodeDump = "[0] FrameLayout OTP 12345678\n  [0.0] TextView txt=\"Panen\"",
+            isRead = false,
+            createdAt = "2026-12-17T07:19:30Z",
+        )
+
+        val copiedLog = formatLogForClipboard(log, nowInstant = now)
+        assertTrue(copiedLog.startsWith("[Error] STATE_1_LAUNCH_SHOPEE\n"))
+        assertTrue(copiedLog.contains("Waktu:"))
+        assertTrue(copiedLog.contains("Watchdog timeout"))
+        assertTrue(copiedLog.contains("--- Debug Node Dump ---"))
+        assertTrue(copiedLog.contains("[0] FrameLayout"))
+        assertFalse("Phone must be redacted in copied log", copiedLog.contains("9999"))
+        assertFalse("Rp amount must be redacted in copied log", copiedLog.contains("150.000"))
+        assertFalse("Long digits in dump must be redacted", copiedLog.contains("12345678"))
+
+        val failedQueueItem = QueueEntity(
+            id = "q-35",
+            ownerId = "owner-1",
+            targetDeviceId = "dev-a53",
+            sequenceNumber = 35L,
+            tiktokUrl = "https://vt.tiktok.com/ZSGucbqm8/",
+            videoTitle = "Baju Polkadot Korea",
+            scheduledAt = "2026-12-17T07:15:00Z",
+            status = "failed",
+            errorMessage = "Watchdog timeout user@example.com",
+            createdAt = "2026-12-17T07:00:00Z",
+            updatedAt = "2026-12-17T07:17:00Z",
+        )
+        val copiedQueueErr = formatQueueErrorForClipboard(failedQueueItem)
+        assertTrue(copiedQueueErr.contains("[Error] Video #35 — Baju Polkadot Korea"))
+        assertFalse("Email must be redacted in copied queue error", copiedQueueErr.contains("user@example.com"))
+        assertTrue(copiedQueueErr.contains("[REDACTED_EMAIL]"))
     }
 }

@@ -1,6 +1,7 @@
 package com.shofast.app.domain.accessibility
 
 import com.shofast.app.data.security.LogRedactor
+import kotlin.math.abs
 
 /**
  * Multi-Strategy Node Finder & PII-Redacted Node Tree Dumper (Docs/05 Section 5 & Section 7):
@@ -145,6 +146,123 @@ object NodeFinder {
         }
 
         return candidates.firstOrNull()
+    }
+
+    /**
+     * Structurally detects unlabeled/icon-only floating Shopee ad/promo popup close (`X`) buttons
+     * calibrated from live Samsung A53 `com.shopee.id` dumps:
+     * - A centered floating ad banner (`45–95%` screen width, `18–78%` screen height)
+     * - Paired with a sibling compact square close icon (`ImageView`/`ViewGroup`) positioned
+     *   either directly below-center of the banner or at its top-right corner.
+     *
+     * Never climbs to full-screen clickable containers or taps the banner itself.
+     */
+    fun findVisualPromoPopupCloseButton(root: UiNodeSnapshot): UiNodeSnapshot? {
+        val screenW = root.bounds.width.takeIf { it > 0 } ?: 1080
+        val screenH = root.bounds.height.takeIf { it > 0 } ?: 2400
+        val parentMap = buildParentMap(root)
+
+        val minBannerW = (screenW * 0.45f).toInt()
+        val maxBannerW = (screenW * 0.95f).toInt()
+        val minBannerH = (screenH * 0.18f).toInt()
+        val maxBannerH = (screenH * 0.78f).toInt()
+        val centerToleranceX = (screenW * 0.12f).toInt()
+
+        val minIconSize = (screenW * 0.03f).toInt().coerceAtLeast(24)
+        val maxIconSize = (screenW * 0.16f).toInt()
+        val maxClickableAncestorSize = (screenW * 0.20f).toInt()
+        val maxBelowGap = (screenH * 0.20f).toInt()
+
+        val containers = root.flattenPreOrder().filter { node ->
+            !isOwnOverlayNode(node) && node.isVisibleToUser && node.isEnabled
+        }
+
+        for (container in containers) {
+            val visibleChildren = container.children.filter {
+                !isOwnOverlayNode(it) && it.isVisibleToUser && it.isEnabled
+            }
+            if (visibleChildren.size < 2) continue
+
+            val banner = visibleChildren.firstOrNull { child ->
+                val bw = child.bounds.width
+                val bh = child.bounds.height
+                val centered = abs(child.bounds.centerX - (screenW / 2)) <= centerToleranceX
+                if (bw !in minBannerW..maxBannerW || bh !in minBannerH..maxBannerH || !centered) {
+                    return@firstOrNull false
+                }
+                if (isBlockedCommissionNode(child)) return@firstOrNull false
+                val subtree = child.flattenPreOrder()
+                val hasEdit = subtree.any { it.isEditTextLike && it.isVisibleToUser }
+                val hasVisualMedia = subtree.any {
+                    it.isVisibleToUser && (
+                        it.className.contains("ImageView", ignoreCase = true) ||
+                            it.className.contains("ViewGroup", ignoreCase = true)
+                        )
+                }
+                !hasEdit && hasVisualMedia
+            } ?: continue
+
+            val siblingNodes = visibleChildren
+                .filter { it.nodePath != banner.nodePath }
+                .flatMap { it.flattenPreOrder() }
+                .filter { node ->
+                    !isOwnOverlayNode(node) &&
+                        node.isVisibleToUser &&
+                        node.isEnabled &&
+                        !node.isEditTextLike &&
+                        !node.isToggleLike &&
+                        !isBlockedCommissionNode(node)
+                }
+
+            val closeCandidate = siblingNodes.firstOrNull { icon ->
+                val classOk = icon.className.contains("ImageView", ignoreCase = true) ||
+                    icon.className.contains("ImageButton", ignoreCase = true) ||
+                    icon.className.contains("ViewGroup", ignoreCase = true) ||
+                    (icon.text?.trim()?.length ?: 0) <= 2
+                if (!classOk) return@firstOrNull false
+                if ((icon.text?.trim()?.length ?: 0) > 6) return@firstOrNull false
+
+                val iw = icon.bounds.width
+                val ih = icon.bounds.height
+                if (iw !in minIconSize..maxIconSize || ih !in minIconSize..maxIconSize) {
+                    return@firstOrNull false
+                }
+                val aspect = iw.toFloat() / ih.toFloat()
+                if (aspect !in 0.65f..1.55f) return@firstOrNull false
+
+                val belowCenter = abs(icon.bounds.centerX - banner.bounds.centerX) <= centerToleranceX &&
+                    icon.bounds.top >= banner.bounds.bottom - 24 &&
+                    icon.bounds.top <= banner.bounds.bottom + maxBelowGap
+
+                val topRightMinX = banner.bounds.right - (screenW * 0.16f).toInt()
+                val topRightMaxX = banner.bounds.right + (screenW * 0.12f).toInt()
+                val topRightMinY = banner.bounds.top - (screenH * 0.12f).toInt()
+                val topRightMaxY = banner.bounds.top + (screenH * 0.16f).toInt()
+                val topRight = icon.bounds.centerX in topRightMinX..topRightMaxX &&
+                    icon.bounds.centerY in topRightMinY..topRightMaxY
+
+                belowCenter || topRight
+            }
+
+            if (closeCandidate != null) {
+                if (closeCandidate.isClickable) return closeCandidate
+                var cursor = parentMap[closeCandidate.nodePath]
+                var hops = 0
+                while (cursor != null && hops < 2) {
+                    if (cursor.isClickable &&
+                        !isOwnOverlayNode(cursor) &&
+                        cursor.bounds.width <= maxClickableAncestorSize &&
+                        cursor.bounds.height <= maxClickableAncestorSize
+                    ) {
+                        return cursor
+                    }
+                    cursor = parentMap[cursor.nodePath]
+                    hops++
+                }
+                return closeCandidate
+            }
+        }
+        return null
     }
 
     /**

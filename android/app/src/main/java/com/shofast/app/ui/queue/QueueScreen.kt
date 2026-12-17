@@ -24,7 +24,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
@@ -65,7 +67,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -86,6 +90,7 @@ import com.shofast.app.ui.common.ShoFastFormatters
 import com.shofast.app.ui.theme.ShoFastColors
 import com.shofast.app.ui.theme.ShoFastShapeTokens
 import com.shofast.app.ui.theme.ShoFastTheme
+import kotlinx.coroutines.delay
 import java.io.File
 import java.time.Instant
 
@@ -748,16 +753,61 @@ private fun QueueVideoCard(
                     )
                 }
 
-                // Optional redacted error reason on failed items
+                // Optional redacted error reason on failed items with 1-tap copy
                 if (item.status == "failed" && !item.errorMessage.isNullOrBlank()) {
+                    val clipboardManager = LocalClipboardManager.current
+                    var errorCopied by remember(item.id, item.errorMessage) { mutableStateOf(false) }
                     val safeErr = remember(item.errorMessage) { LogRedactor.redact(item.errorMessage) }
-                    Text(
-                        text = safeErr,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ShoFastColors.ShoFastRedBatchAccent,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+
+                    LaunchedEffect(errorCopied) {
+                        if (errorCopied) {
+                            delay(2_000L)
+                            errorCopied = false
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = safeErr,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ShoFastColors.ShoFastRedBatchAccent,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Surface(
+                            shape = ShoFastShapeTokens.Pill,
+                            color = if (errorCopied) ShoFastColors.StatusGreenBg else ShoFastColors.ShoFastRedSoft,
+                            modifier = Modifier.clickable {
+                                clipboardManager.setText(
+                                    AnnotatedString(formatQueueErrorForClipboard(item)),
+                                )
+                                errorCopied = true
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = if (errorCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = "Salin pesan error",
+                                    tint = if (errorCopied) ShoFastColors.StatusGreen else ShoFastColors.ShoFastRed,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                                Text(
+                                    text = if (errorCopied) "Tersalin" else "Salin",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = if (errorCopied) ShoFastColors.StatusGreen else ShoFastColors.ShoFastRed,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Badges Row: Status Pill + Target HP Badge + Product Count Pill
@@ -941,4 +991,13 @@ private fun QueueScreenPreview() {
             onFabAddVideo = {},
         )
     }
+}
+
+internal fun formatQueueErrorForClipboard(item: QueueEntity): String = buildString {
+    append("[Error] ")
+    append(ShoFastFormatters.formatVideoSequenceLabel(item.sequenceNumber))
+    append(" — ")
+    append(item.videoTitle.trim())
+    append('\n')
+    append(LogRedactor.redact(item.errorMessage.orEmpty()))
 }

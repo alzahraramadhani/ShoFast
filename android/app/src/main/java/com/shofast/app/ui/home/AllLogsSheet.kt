@@ -14,12 +14,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -42,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,6 +55,7 @@ import com.shofast.app.data.security.LogRedactor
 import com.shofast.app.ui.common.ShoFastFormatters
 import com.shofast.app.ui.theme.ShoFastColors
 import com.shofast.app.ui.theme.ShoFastShapeTokens
+import kotlinx.coroutines.delay
 import java.time.Instant
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -151,11 +157,20 @@ private fun LogDetailCard(
     log: LogEntity,
     nowInstant: Instant,
 ) {
+    val clipboardManager = LocalClipboardManager.current
     var expandedDump by remember(log.id) { mutableStateOf(false) }
+    var copied by remember(log.id) { mutableStateOf(false) }
     val visual = logStatusVisual(log.status)
     val safeMessage = remember(log.message) { LogRedactor.redact(log.message) }
     val safeDump = remember(log.debugNodeDump) {
-        log.debugNodeDump?.takeIf { it.isNotBlank() }?.let { LogRedactor.redact(it) }
+        log.debugNodeDump?.takeIf { it.isNotBlank() }?.let { LogRedactor.redactNodeDump(it) }
+    }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(2_000L)
+            copied = false
+        }
     }
 
     Surface(
@@ -228,13 +243,49 @@ private fun LogDetailCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = ShoFastColors.TextMicro,
                 )
-                if (safeDump != null) {
-                    Text(
-                        text = if (expandedDump) "Sembunyikan Debug ▲" else "Lihat Debug (Disensor) ▼",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ShoFastColors.ShoFastRed,
-                        modifier = Modifier.clickable { expandedDump = !expandedDump },
-                    )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (safeDump != null) {
+                        Text(
+                            text = if (expandedDump) "Sembunyikan Debug ▲" else "Lihat Debug (Disensor) ▼",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ShoFastColors.ShoFastRed,
+                            modifier = Modifier.clickable { expandedDump = !expandedDump },
+                        )
+                    }
+                    Surface(
+                        shape = ShoFastShapeTokens.Pill,
+                        color = if (copied) ShoFastColors.StatusGreenBg else ShoFastColors.SurfaceWhite,
+                        border = BorderStroke(
+                            1.dp,
+                            if (copied) ShoFastColors.StatusGreen.copy(alpha = 0.35f) else ShoFastColors.BorderSubtle,
+                        ),
+                        modifier = Modifier.clickable {
+                            val payload = formatLogForClipboard(log = log, nowInstant = nowInstant)
+                            clipboardManager.setText(AnnotatedString(payload))
+                            copied = true
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = "Salin log",
+                                tint = if (copied) ShoFastColors.StatusGreen else ShoFastColors.TextPrimary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (copied) "Tersalin" else "Salin",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (copied) ShoFastColors.StatusGreen else ShoFastColors.TextPrimary,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -257,6 +308,23 @@ private fun LogDetailCard(
                 }
             }
         }
+    }
+}
+
+internal fun formatLogForClipboard(
+    log: LogEntity,
+    nowInstant: Instant = Instant.now(),
+): String = buildString {
+    val label = logStatusVisual(log.status).label
+    append('[').append(label).append("] ").append(log.stepName.trim())
+    append('\n')
+    append("Waktu: ").append(ShoFastFormatters.formatLogTimestampWib(log.createdAt, nowInstant))
+    append('\n')
+    append(LogRedactor.redact(log.message))
+    val dump = log.debugNodeDump?.takeIf { it.isNotBlank() }
+    if (dump != null) {
+        append("\n\n--- Debug Node Dump ---\n")
+        append(LogRedactor.redactNodeDump(dump))
     }
 }
 
