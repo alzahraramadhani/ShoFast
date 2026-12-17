@@ -354,11 +354,17 @@ class WakeAndOverlayExecutionTest {
                 }
             },
             notificationHelper = notificationHelper,
-            deviceSettingsDao = db.deviceSettingsDao(),
             repository = repository,
             exactAlarmScheduler = exactAlarmScheduler,
+            transientRetryCoordinator = TransientRetryCoordinator(
+                deviceSettingsDao = db.deviceSettingsDao(),
+                repository = repository,
+                mediaStoreHelper = mediaStoreHelper,
+                notificationHelper = notificationHelper,
+                clockProvider = { fixedNow },
+                random = Random(1L),
+            ),
             clockProvider = { fixedNow },
-            random = Random(1L),
         )
         val recordingHandler = object : AutopilotExecutionHandler {
             override suspend fun onReadyToExecute(itemWithProducts: QueueItemWithProducts, triggerSource: String) {

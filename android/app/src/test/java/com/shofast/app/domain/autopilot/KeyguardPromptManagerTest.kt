@@ -3,8 +3,10 @@ package com.shofast.app.domain.autopilot
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.google.crypto.tink.Aead
@@ -18,6 +20,7 @@ import com.shofast.app.data.local.QueueEntity
 import com.shofast.app.data.local.QueueItemWithProducts
 import com.shofast.app.data.local.ShoFastDatabase
 import com.shofast.app.data.media.MediaStoreHelper
+import com.shofast.app.data.media.MediaStorePlatformAdapter
 import com.shofast.app.data.remote.ShoFastApiClient
 import com.shofast.app.data.repository.ShoFastRepository
 import com.shofast.app.data.security.EncryptedKeyValueBackend
@@ -49,7 +52,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
 import java.time.Duration
 import java.time.Instant
 import java.util.Random
@@ -181,7 +186,23 @@ class KeyguardPromptManagerTest {
         )
     }
 
-    private fun buildAlarmScheduler(platform: RecordingAlarmPlatform): ExactAlarmScheduler =
+    private fun buildRetryCoordinator(
+        random: Random = Random(42L),
+        mediaHelper: MediaStoreHelper = mediaStoreHelper,
+    ): TransientRetryCoordinator =
+        TransientRetryCoordinator(
+            deviceSettingsDao = db.deviceSettingsDao(),
+            repository = repository,
+            mediaStoreHelper = mediaHelper,
+            notificationHelper = notificationHelper,
+            clockProvider = { fixedNow },
+            random = random,
+        )
+
+    private fun buildAlarmScheduler(
+        platform: RecordingAlarmPlatform,
+        retryCoordinator: TransientRetryCoordinator = buildRetryCoordinator(),
+    ): ExactAlarmScheduler =
         ExactAlarmScheduler(
             queueDao = db.queueDao(),
             deviceSettingsDao = db.deviceSettingsDao(),
@@ -192,6 +213,7 @@ class KeyguardPromptManagerTest {
             alarmPlatform = platform,
             clockProvider = { fixedNow },
             activeQueueIdProvider = { null },
+            transientRetryCoordinator = retryCoordinator,
         )
 
     @Test
@@ -200,6 +222,7 @@ class KeyguardPromptManagerTest {
         db.queueDao().upsertQueueItem(item)
 
         val alarmPlatform = RecordingAlarmPlatform()
+        val retryCoordinator = buildRetryCoordinator(Random(42L))
         val manager = KeyguardPromptManager(
             unlockMonitor = object : KeyguardUnlockMonitor {
                 override fun isKeyguardLocked(): Boolean = false
@@ -207,11 +230,10 @@ class KeyguardPromptManagerTest {
                     error("Should not wait when screen is already unlocked")
             },
             notificationHelper = notificationHelper,
-            deviceSettingsDao = db.deviceSettingsDao(),
             repository = repository,
-            exactAlarmScheduler = buildAlarmScheduler(alarmPlatform),
+            exactAlarmScheduler = buildAlarmScheduler(alarmPlatform, retryCoordinator),
+            transientRetryCoordinator = retryCoordinator,
             clockProvider = { fixedNow },
-            random = Random(42L),
         )
 
         val execHandler = RecordingExecutionHandler()
@@ -240,15 +262,15 @@ class KeyguardPromptManagerTest {
         shadowOf(km).setKeyguardLocked(true)
 
         val alarmPlatform = RecordingAlarmPlatform()
+        val retryCoordinator = buildRetryCoordinator(Random(42L))
         val realMonitor = AndroidKeyguardUnlockMonitor(context)
         val manager = KeyguardPromptManager(
             unlockMonitor = realMonitor,
             notificationHelper = notificationHelper,
-            deviceSettingsDao = db.deviceSettingsDao(),
             repository = repository,
-            exactAlarmScheduler = buildAlarmScheduler(alarmPlatform),
+            exactAlarmScheduler = buildAlarmScheduler(alarmPlatform, retryCoordinator),
+            transientRetryCoordinator = retryCoordinator,
             clockProvider = { fixedNow },
-            random = Random(42L),
         )
 
         val deferred = async {
@@ -288,17 +310,17 @@ class KeyguardPromptManagerTest {
         db.queueDao().upsertQueueItem(item)
 
         val alarmPlatform = RecordingAlarmPlatform()
+        val retryCoordinator = buildRetryCoordinator(Random(12345L))
         val manager = KeyguardPromptManager(
             unlockMonitor = object : KeyguardUnlockMonitor {
                 override fun isKeyguardLocked(): Boolean = true
                 override suspend fun awaitUserPresent(graceWindowMs: Long): Boolean = false
             },
             notificationHelper = notificationHelper,
-            deviceSettingsDao = db.deviceSettingsDao(),
             repository = repository,
-            exactAlarmScheduler = buildAlarmScheduler(alarmPlatform),
+            exactAlarmScheduler = buildAlarmScheduler(alarmPlatform, retryCoordinator),
+            transientRetryCoordinator = retryCoordinator,
             clockProvider = { fixedNow },
-            random = Random(12345L),
         )
 
         val execHandler = RecordingExecutionHandler()
@@ -351,17 +373,17 @@ class KeyguardPromptManagerTest {
         db.queueDao().upsertQueueItem(item)
 
         val alarmPlatform = RecordingAlarmPlatform()
+        val retryCoordinator = buildRetryCoordinator(Random(99L))
         val manager = KeyguardPromptManager(
             unlockMonitor = object : KeyguardUnlockMonitor {
                 override fun isKeyguardLocked(): Boolean = true
                 override suspend fun awaitUserPresent(graceWindowMs: Long): Boolean = false
             },
             notificationHelper = notificationHelper,
-            deviceSettingsDao = db.deviceSettingsDao(),
             repository = repository,
-            exactAlarmScheduler = buildAlarmScheduler(alarmPlatform),
+            exactAlarmScheduler = buildAlarmScheduler(alarmPlatform, retryCoordinator),
+            transientRetryCoordinator = retryCoordinator,
             clockProvider = { fixedNow },
-            random = Random(99L),
         )
 
         val result = manager.awaitUnlockOrHandleTimeout(item, graceWindowMs = 50L)
@@ -404,14 +426,14 @@ class KeyguardPromptManagerTest {
         val initialReceiverCount = appShadow.registeredReceivers.size
 
         val realMonitor = AndroidKeyguardUnlockMonitor(context)
+        val retryCoordinator = buildRetryCoordinator(Random(3L))
         val manager = KeyguardPromptManager(
             unlockMonitor = realMonitor,
             notificationHelper = notificationHelper,
-            deviceSettingsDao = db.deviceSettingsDao(),
             repository = repository,
-            exactAlarmScheduler = buildAlarmScheduler(RecordingAlarmPlatform()),
+            exactAlarmScheduler = buildAlarmScheduler(RecordingAlarmPlatform(), retryCoordinator),
+            transientRetryCoordinator = retryCoordinator,
             clockProvider = { fixedNow },
-            random = Random(3L),
         )
 
         val waitJob = async {
@@ -442,5 +464,114 @@ class KeyguardPromptManagerTest {
             "Keyguard prompt notification must be cancelled when service stops",
             shadowOf(nm).getNotification(AutopilotNotificationHelper.NOTIFICATION_ID_KEYGUARD_PROMPT),
         )
+    }
+
+    @Test
+    fun timeoutClearsIsImmediateAndSweepsOrphanJitCopyViaUnifiedRetryCoordinator() = runBlocking {
+        db.deviceSettingsDao().upsert(
+            DeviceSettingsEntity(
+                deviceId = deviceA53,
+                settingsId = "set-a53",
+                autoRetryMax = 2,
+                updatedAt = CanonicalTimestamp.formatUtc(fixedNow),
+            ),
+        )
+        val fakePlatform = object : MediaStorePlatformAdapter {
+            override val sdkInt: Int = 34
+            val published = LinkedHashMap<Uri, String>()
+            private var nextId = 50L
+            override fun insertPendingVideo(values: ContentValues): Uri {
+                val uri = Uri.parse("content://media/external_primary/video/media/${nextId++}")
+                published[uri] = values.getAsString("_display_name") ?: ""
+                return uri
+            }
+
+            override fun openOutputStream(uri: Uri): OutputStream = ByteArrayOutputStream()
+            override fun updateVideo(uri: Uri, values: ContentValues): Int = 1
+            override fun deleteUri(uri: Uri): Int = if (published.remove(uri) != null) 1 else 0
+            override fun queryShoFastPublishedUris(displayNamePrefix: String): List<Pair<Uri, String>> =
+                published.entries.filter { it.value.startsWith(displayNamePrefix) }.map { it.key to it.value }
+
+            override fun resolveLegacyShoFastDirectory(): File = File(context.cacheDir, "legacy_kg")
+            override suspend fun scanFile(path: String, mimeType: String): Uri? = null
+        }
+        val testPrefs = context.getSharedPreferences("test_kg_media_unify", Context.MODE_PRIVATE)
+        testPrefs.edit().clear().apply()
+        val fakeMediaHelper = MediaStoreHelper(
+            context = context,
+            platform = fakePlatform,
+            publishedPrefs = testPrefs,
+            clockEpochMsProvider = { fixedNow.toEpochMilli() },
+        )
+
+        val item = createStagedItem("q-kg-unified", 31L, retryCount = 0).copy(isImmediate = true)
+        db.queueDao().upsertQueueItem(item)
+        val stagingFile = File(item.localFilePath!!)
+        fakeMediaHelper.publishJustInTimeToMediaStore(item.id, stagingFile, settleDelayMs = 0L)
+        assertNotNull("Orphan JIT copy should exist before timeout", fakeMediaHelper.getPublishedMediaUri(item.id))
+
+        val alarmPlatform = RecordingAlarmPlatform()
+        val retryCoordinator = buildRetryCoordinator(Random(77L), fakeMediaHelper)
+        val manager = KeyguardPromptManager(
+            unlockMonitor = object : KeyguardUnlockMonitor {
+                override fun isKeyguardLocked(): Boolean = true
+                override suspend fun awaitUserPresent(graceWindowMs: Long): Boolean = false
+            },
+            notificationHelper = notificationHelper,
+            repository = repository,
+            exactAlarmScheduler = buildAlarmScheduler(alarmPlatform, retryCoordinator),
+            transientRetryCoordinator = retryCoordinator,
+            clockProvider = { fixedNow },
+        )
+
+        val result = manager.awaitUnlockOrHandleTimeout(item, graceWindowMs = 50L)
+        assertTrue(result is KeyguardGateResult.TimedOutRetryScheduled)
+
+        val updated = db.queueDao().getQueueWithProducts(item.id)!!.item
+        assertFalse("Unified coordinator must clear is_immediate on keyguard retry", updated.isImmediate)
+        assertEquals(1, updated.retryCount)
+        assertNull("Unified coordinator must sweep orphan JIT MediaStore copy", fakeMediaHelper.getPublishedMediaUri(item.id))
+        assertTrue("App-private staging MP4 must stay preserved", stagingFile.exists())
+        assertTrue(alarmPlatform.armed.containsKey(item.id))
+    }
+
+    @Test
+    fun timeoutWithZeroAutoRetryMaxMarksFailedImmediatelyWithoutSchedulingRetry() = runTest {
+        db.deviceSettingsDao().upsert(
+            DeviceSettingsEntity(
+                deviceId = deviceA53,
+                settingsId = "set-a53",
+                autoRetryMax = 0,
+                updatedAt = CanonicalTimestamp.formatUtc(fixedNow),
+            ),
+        )
+        val item = createStagedItem("q-kg-zero-max", 32L, retryCount = 0)
+        db.queueDao().upsertQueueItem(item)
+
+        val alarmPlatform = RecordingAlarmPlatform()
+        val retryCoordinator = buildRetryCoordinator(Random(11L))
+        val manager = KeyguardPromptManager(
+            unlockMonitor = object : KeyguardUnlockMonitor {
+                override fun isKeyguardLocked(): Boolean = true
+                override suspend fun awaitUserPresent(graceWindowMs: Long): Boolean = false
+            },
+            notificationHelper = notificationHelper,
+            repository = repository,
+            exactAlarmScheduler = buildAlarmScheduler(alarmPlatform, retryCoordinator),
+            transientRetryCoordinator = retryCoordinator,
+            clockProvider = { fixedNow },
+        )
+
+        val result = manager.awaitUnlockOrHandleTimeout(item, graceWindowMs = 50L)
+        assertTrue(result is KeyguardGateResult.TimedOutMaxRetriesExceeded)
+        val maxResult = result as KeyguardGateResult.TimedOutMaxRetriesExceeded
+        assertEquals(0, maxResult.retryCount)
+        assertEquals(0, maxResult.autoRetryMax)
+
+        val updated = db.queueDao().getQueueWithProducts(item.id)!!.item
+        assertEquals("failed", updated.status)
+        assertTrue(alarmPlatform.armed.isEmpty())
+        assertTrue(alarmPlatform.canceled.contains(item.id))
+        assertEquals(1, db.logDao().observeUnreadErrorCount().first())
     }
 }

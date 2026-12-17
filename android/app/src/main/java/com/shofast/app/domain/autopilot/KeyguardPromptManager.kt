@@ -2,15 +2,12 @@ package com.shofast.app.domain.autopilot
 
 import android.app.KeyguardManager
 import android.content.Context
-import com.shofast.app.data.local.CanonicalTimestamp
-import com.shofast.app.data.local.DeviceSettingsDao
 import com.shofast.app.data.local.QueueEntity
 import com.shofast.app.data.repository.ShoFastRepository
 import com.shofast.app.service.UserPresentReceiver
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
-import java.security.SecureRandom
 import java.time.Instant
 import java.util.Random
 import javax.inject.Inject
@@ -95,28 +92,26 @@ internal class AndroidKeyguardUnlockMonitor(
 class KeyguardPromptManager internal constructor(
     private val unlockMonitor: KeyguardUnlockMonitor,
     private val notificationHelper: AutopilotNotificationHelper,
-    private val deviceSettingsDao: DeviceSettingsDao,
     private val repository: ShoFastRepository,
     private val exactAlarmScheduler: ExactAlarmScheduler,
+    private val transientRetryCoordinator: TransientRetryCoordinator,
     private val clockProvider: () -> Instant,
-    private val random: Random,
 ) {
 
     @Inject
     constructor(
         @ApplicationContext context: Context,
         notificationHelper: AutopilotNotificationHelper,
-        deviceSettingsDao: DeviceSettingsDao,
         repository: ShoFastRepository,
         exactAlarmScheduler: ExactAlarmScheduler,
+        transientRetryCoordinator: TransientRetryCoordinator,
     ) : this(
         unlockMonitor = AndroidKeyguardUnlockMonitor(context),
         notificationHelper = notificationHelper,
-        deviceSettingsDao = deviceSettingsDao,
         repository = repository,
         exactAlarmScheduler = exactAlarmScheduler,
+        transientRetryCoordinator = transientRetryCoordinator,
         clockProvider = { Instant.now() },
-        random = SecureRandom(),
     )
 
     suspend fun awaitUnlockOrHandleTimeout(
@@ -153,85 +148,45 @@ class KeyguardPromptManager internal constructor(
     }
 
     private suspend fun handleScreenLockedTimeout(item: QueueEntity): KeyguardGateResult {
-        val settings = deviceSettingsDao.getSettings(item.targetDeviceId)
-        val autoRetryMax = (settings?.autoRetryMax ?: DEFAULT_AUTO_RETRY_MAX).coerceAtLeast(0)
-        val now = clockProvider()
+        val outcome = transientRetryCoordinator.handleTransientFailure(
+            item = item,
+            stepName = STEP_SCREEN_LOCKED_TIMEOUT,
+            reason = "Layar terkunci melebihi 10 menit",
+            scheduleAlarm = { queueId, triggerAtMs ->
+                exactAlarmScheduler.scheduleExactAlarm(queueId, triggerAtMs)
+            },
+            cancelAlarm = { queueId ->
+                exactAlarmScheduler.cancelAlarm(queueId)
+            },
+            errorNotificationTitle = "Gagal Memposting Video #${item.sequenceNumber}",
+            errorNotificationMessage = "Layar terkunci melebihi 10 menit (batas retry tercapai). Cek tab Gagal di ShoFast.",
+        )
 
-        return if (item.retryCount < autoRetryMax) {
-            val nextRetryCount = item.retryCount + 1
-            val jitterSeconds = computeRetryJitterSeconds(random)
-            val nextRetryAt = now.plusSeconds(RETRY_BASE_DELAY_SECONDS + jitterSeconds)
-            val nextRetryUtc = CanonicalTimestamp.formatUtc(nextRetryAt)
-
-            repository.scheduleTransientRetryOfflineFirst(
-                queueId = item.id,
-                newScheduledAtUtc = nextRetryUtc,
-                newRetryCount = nextRetryCount,
-                errorMessage = "SCREEN_LOCKED_TIMEOUT: Layar terkunci >10 menit (auto-retry $nextRetryCount/$autoRetryMax).",
-            )
-            exactAlarmScheduler.scheduleExactAlarm(item.id, nextRetryAt.toEpochMilli())
-
-            runCatching {
-                repository.recordLocalLogOfflineFirst(
-                    stepName = STEP_SCREEN_LOCKED_TIMEOUT,
-                    status = "warning",
-                    message = "Layar tetap terkunci >10 menit untuk Video #${item.sequenceNumber}. " +
-                        "Auto-retry $nextRetryCount/$autoRetryMax dijadwalkan dalam ~5 menit (+${jitterSeconds}d jitter).",
-                    queueItemId = item.id,
-                )
-            }
-
-            KeyguardGateResult.TimedOutRetryScheduled(
-                nextRetryAt = nextRetryAt,
-                retryCount = nextRetryCount,
-                autoRetryMax = autoRetryMax,
-            )
-        } else {
-            val failReason = "SCREEN_LOCKED_TIMEOUT: Layar terkunci melebihi 10 menit " +
-                "(batas auto-retry $autoRetryMax tercapai)."
-            repository.updateQueueStatusOfflineFirst(
-                queueId = item.id,
-                newStatus = "failed",
-                errorMessage = failReason,
-            )
-            exactAlarmScheduler.cancelAlarm(item.id)
-
-            runCatching {
-                repository.recordLocalLogOfflineFirst(
-                    stepName = STEP_SCREEN_LOCKED_TIMEOUT,
-                    status = "error",
-                    message = "Video #${item.sequenceNumber} gagal dijalankan karena layar terkunci >10 menit " +
-                        "dan batas auto-retry ($autoRetryMax) telah habis. Buka tab Gagal untuk menjalankan ulang.",
-                    queueItemId = item.id,
-                )
-            }
-
-            notificationHelper.showAutopilotErrorNotification(
-                sequenceNumber = item.sequenceNumber,
-                title = "Gagal Memposting Video #${item.sequenceNumber}",
-                message = "Layar terkunci melebihi 10 menit (batas retry tercapai). Cek tab Gagal di ShoFast.",
+        return when (outcome) {
+            is TransientRetryOutcome.RetryScheduled -> KeyguardGateResult.TimedOutRetryScheduled(
+                nextRetryAt = outcome.nextRetryAt,
+                retryCount = outcome.retryCount,
+                autoRetryMax = outcome.autoRetryMax,
             )
 
-            KeyguardGateResult.TimedOutMaxRetriesExceeded(
-                retryCount = item.retryCount,
-                autoRetryMax = autoRetryMax,
+            is TransientRetryOutcome.MaxRetriesExceededFailed -> KeyguardGateResult.TimedOutMaxRetriesExceeded(
+                retryCount = outcome.retryCount,
+                autoRetryMax = outcome.autoRetryMax,
             )
         }
     }
 
     companion object {
         const val DEFAULT_GRACE_WINDOW_MS = 10L * 60L * 1000L // 10 minutes
-        const val DEFAULT_AUTO_RETRY_MAX = 2
-        const val RETRY_BASE_DELAY_SECONDS = 5L * 60L // 5 minutes
-        const val RETRY_JITTER_MIN_SECONDS = 20L
-        const val RETRY_JITTER_MAX_SECONDS = 90L
+        const val DEFAULT_AUTO_RETRY_MAX = TransientRetryCoordinator.DEFAULT_AUTO_RETRY_MAX
+        const val RETRY_BASE_DELAY_SECONDS = TransientRetryCoordinator.RETRY_BASE_DELAY_SECONDS
+        const val RETRY_JITTER_MIN_SECONDS = TransientRetryCoordinator.RETRY_JITTER_MIN_SECONDS
+        const val RETRY_JITTER_MAX_SECONDS = TransientRetryCoordinator.RETRY_JITTER_MAX_SECONDS
 
         const val STEP_KEYGUARD_UNLOCKED = "KEYGUARD_UNLOCKED"
         const val STEP_SCREEN_LOCKED_TIMEOUT = "SCREEN_LOCKED_TIMEOUT"
 
-        internal fun computeRetryJitterSeconds(rng: Random): Long {
-            val span = (RETRY_JITTER_MAX_SECONDS - RETRY_JITTER_MIN_SECONDS + 1L).toInt()
-            return RETRY_JITTER_MIN_SECONDS + rng.nextInt(span).toLong()
-        }
+        internal fun computeRetryJitterSeconds(rng: Random): Long =
+            TransientRetryCoordinator.computeRetryJitterSeconds(rng)
     }
 }

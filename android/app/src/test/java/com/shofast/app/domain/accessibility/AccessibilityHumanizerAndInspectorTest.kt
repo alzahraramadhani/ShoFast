@@ -292,8 +292,12 @@ class AccessibilityHumanizerAndInspectorTest {
             it.name == ShoFastAccessibilityService::class.java.name
         }
         assertNotNull("ShoFastAccessibilityService must be registered in AndroidManifest", serviceInfo)
-        assertFalse("ShoFastAccessibilityService must have exported=false", serviceInfo!!.exported)
+        assertTrue(
+            "ShoFastAccessibilityService must have exported=true (protected by BIND_ACCESSIBILITY_SERVICE)",
+            serviceInfo!!.exported,
+        )
         assertEquals("android.permission.BIND_ACCESSIBILITY_SERVICE", serviceInfo.permission)
+        assertEquals("ShoFast Autopilot", serviceInfo.loadLabel(pm).toString())
 
         // 2. Verify release gating rejects inspector trigger
         val service = Robolectric.buildService(ShoFastAccessibilityService::class.java).create().get().apply {
