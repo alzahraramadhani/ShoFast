@@ -1,0 +1,364 @@
+package com.shofast.app.domain.accessibility
+
+import com.shofast.app.data.security.LogRedactor
+
+/**
+ * Multi-Strategy Node Finder & PII-Redacted Node Tree Dumper (Docs/05 Section 5 & Section 7):
+ *
+ * - Always ignores ShoFast's own overlay package (`com.shofast.app`) to guarantee zero HUD self-tap.
+ * - Priority 1: Indonesian (primary) + English (fallback) text / content-description match.
+ * - Priority 2: ViewId / ResourceName match.
+ * - Priority 3: ClassName + hierarchy / position (e.g., first editable `EditText`, top-left gallery
+ *   video tile, checked social-share `Switch`/`CheckBox`).
+ * - Redacted node tree dumper enforces PII scrubbing (`Rp`, phones, emails, tokens, `>= 6 digits`,
+ *   password nodes) and a strict `<= 4096 bytes` UTF-8 size limit.
+ */
+object NodeFinder {
+
+    const val MAX_NODE_DUMP_UTF8_BYTES = 4096
+    private const val SHOFAST_PACKAGE_NAME = "com.shofast.app"
+
+    data class MatchedNode(
+        val matchedNode: UiNodeSnapshot,
+        val actionTarget: UiNodeSnapshot,
+    )
+
+    /**
+     * Finds the best visible non-ShoFast node matching [spec] using the 3-tier priority order:
+     * 1) Text / ContentDescription exact match, then contains match
+     * 2) ViewId resource name match
+     * 3) ClassName fallback (when `allowClassNameFallback` is enabled)
+     *
+     * Resolves `actionTarget` to the matched node itself if clickable/editable, or the nearest
+     * clickable ancestor so container taps work reliably in Shopee Video.
+     */
+    fun findFirst(
+        root: UiNodeSnapshot,
+        spec: NodeSelectorSpec,
+        requireVisible: Boolean = true,
+    ): MatchedNode? {
+        val parentMap = buildParentMap(root)
+        val candidates = root.flattenPreOrder().filter { node ->
+            !isOwnOverlayNode(node) &&
+                (!requireVisible || node.isVisibleToUser) &&
+                node.isEnabled &&
+                !isBlockedCommissionNode(node)
+        }
+
+        // Priority 1a: Exact case-insensitive text or contentDescription match
+        if (spec.textOrDescCandidates.isNotEmpty()) {
+            val exactMatch = candidates.firstOrNull { node ->
+                matchesAnyTextOrDesc(node, spec.textOrDescCandidates, exactOnly = true)
+            }
+            if (exactMatch != null) {
+                return MatchedNode(exactMatch, resolveActionTarget(exactMatch, parentMap, spec.preferEditable))
+            }
+
+            // Priority 1b: Contains case-insensitive text or contentDescription match
+            val containsMatch = candidates.firstOrNull { node ->
+                matchesAnyTextOrDesc(node, spec.textOrDescCandidates, exactOnly = false)
+            }
+            if (containsMatch != null) {
+                return MatchedNode(containsMatch, resolveActionTarget(containsMatch, parentMap, spec.preferEditable))
+            }
+        }
+
+        // Priority 2: ViewId resource name suffix/contains match
+        if (spec.viewIdHints.isNotEmpty()) {
+            val idMatch = candidates.firstOrNull { node ->
+                val resId = node.viewIdResourceName?.lowercase().orEmpty()
+                resId.isNotEmpty() && spec.viewIdHints.any { hint ->
+                    resId.endsWith("/$hint") || resId.contains(hint, ignoreCase = true)
+                }
+            }
+            if (idMatch != null) {
+                return MatchedNode(idMatch, resolveActionTarget(idMatch, parentMap, spec.preferEditable))
+            }
+        }
+
+        // Priority 3: ClassName / editable fallback
+        if (spec.classNameHints.isNotEmpty()) {
+            val classMatch = candidates.firstOrNull { node ->
+                val matchesClass = spec.classNameHints.any { hint ->
+                    node.className.endsWith(hint, ignoreCase = true) ||
+                        node.className.equals(hint, ignoreCase = true)
+                }
+                val matchesEditable = !spec.preferEditable || node.isEditTextLike
+                matchesClass && matchesEditable
+            }
+            if (classMatch != null) {
+                return MatchedNode(classMatch, resolveActionTarget(classMatch, parentMap, spec.preferEditable))
+            }
+        }
+
+        return null
+    }
+
+    /**
+     * Finds the first editable input (`EditText`) matching optional hint/id cues, falling back
+     * to the first visible enabled `EditText` in the screen hierarchy.
+     */
+    fun findEditableInput(
+        root: UiNodeSnapshot,
+        spec: NodeSelectorSpec,
+    ): UiNodeSnapshot? {
+        val candidates = root.flattenPreOrder().filter { node ->
+            !isOwnOverlayNode(node) && node.isVisibleToUser && node.isEnabled && node.isEditTextLike
+        }
+        if (candidates.isEmpty()) return null
+
+        // Prefer matching hint/text/contentDescription
+        if (spec.textOrDescCandidates.isNotEmpty()) {
+            val hinted = candidates.firstOrNull { node ->
+                val combined = listOfNotNull(node.hintText, node.text, node.contentDescription)
+                combined.any { value ->
+                    spec.textOrDescCandidates.any { needle -> value.contains(needle, ignoreCase = true) }
+                }
+            }
+            if (hinted != null) return hinted
+        }
+
+        // Prefer matching viewId
+        if (spec.viewIdHints.isNotEmpty()) {
+            val idMatched = candidates.firstOrNull { node ->
+                val resId = node.viewIdResourceName?.lowercase().orEmpty()
+                resId.isNotEmpty() && spec.viewIdHints.any { resId.contains(it, ignoreCase = true) }
+            }
+            if (idMatched != null) return idMatched
+        }
+
+        return candidates.firstOrNull()
+    }
+
+    /**
+     * Finds the top-left (index 0) video tile in Shopee Video's Gallery grid (STATE_2).
+     * Prefers clickable media/grid children inside RecyclerView/GridView, sorted by `top`, then `left`.
+     */
+    fun findTopLeftGalleryVideoItem(root: UiNodeSnapshot): UiNodeSnapshot? {
+        val parentMap = buildParentMap(root)
+        val allNodes = root.flattenPreOrder().filter { !isOwnOverlayNode(it) && it.isVisibleToUser && it.isEnabled }
+
+        // Strategy A: Direct children of a RecyclerView/GridView with valid tile dimensions
+        val gridContainers = allNodes.filter { node ->
+            node.className.contains("RecyclerView", ignoreCase = true) ||
+                node.className.contains("GridView", ignoreCase = true) ||
+                node.viewIdResourceName?.contains("gallery", ignoreCase = true) == true ||
+                node.viewIdResourceName?.contains("media_grid", ignoreCase = true) == true
+        }
+        val gridTiles = gridContainers
+            .flatMap { it.children }
+            .filter { child ->
+                child.isVisibleToUser &&
+                    child.isEnabled &&
+                    child.bounds.width >= 60 &&
+                    child.bounds.height >= 60 &&
+                    !isHeaderOrTabText(child)
+            }
+            .sortedWith(compareBy<UiNodeSnapshot> { it.bounds.top }.thenBy { it.bounds.left })
+
+        if (gridTiles.isNotEmpty()) {
+            return resolveActionTarget(gridTiles.first(), parentMap, preferEditable = false)
+        }
+
+        // Strategy B: Fallback to viewId hints for gallery/video thumbnail items
+        val hintedTiles = allNodes
+            .filter { node ->
+                val id = node.viewIdResourceName?.lowercase().orEmpty()
+                val desc = node.contentDescription?.lowercase().orEmpty()
+                (
+                    id.contains("video_item") ||
+                        id.contains("gallery_item") ||
+                        id.contains("media_thumb") ||
+                        desc.contains("video")
+                    ) &&
+                    node.bounds.width >= 60 &&
+                    node.bounds.height >= 60 &&
+                    !isHeaderOrTabText(node)
+            }
+            .sortedWith(compareBy<UiNodeSnapshot> { it.bounds.top }.thenBy { it.bounds.left })
+
+        return hintedTiles.firstOrNull()?.let { resolveActionTarget(it, parentMap, preferEditable = false) }
+    }
+
+    /**
+     * Finds all visible social-share toggles (`WhatsApp`, `Instagram`, `Facebook`, `TikTok`, etc.)
+     * in STATE_6 along with their current `isChecked` state so any `true` switch can be forced `OFF`.
+     */
+    fun findCheckedExternalSocialShareToggles(
+        root: UiNodeSnapshot,
+        socialKeywords: List<String> = ShopeeSelectorRegistry.EXTERNAL_SOCIAL_SHARE_KEYWORDS,
+    ): List<UiNodeSnapshot> {
+        val parentMap = buildParentMap(root)
+        val results = LinkedHashSet<UiNodeSnapshot>()
+
+        val allNodes = root.flattenPreOrder().filter {
+            !isOwnOverlayNode(it) && it.isVisibleToUser && it.isEnabled
+        }
+
+        for (node in allNodes) {
+            if (!node.isToggleLike || !node.isChecked) continue
+
+            // Check the toggle itself first
+            if (matchesAnyTextOrDesc(node, socialKeywords, exactOnly = false)) {
+                results.add(node)
+                continue
+            }
+
+            // Check sibling labels inside the same row container (parent / grandparent)
+            val rowParent = parentMap[node.nodePath]
+            val rowHasSocialKeyword = rowParent != null && rowParent.flattenPreOrder().any { sibling ->
+                matchesAnyTextOrDesc(sibling, socialKeywords, exactOnly = false)
+            }
+            if (rowHasSocialKeyword) {
+                results.add(node)
+            }
+        }
+
+        return results.toList()
+    }
+
+    /**
+     * Dumps a compact, PII-redacted tree summary strictly capped at `<= maxUtf8Bytes` (default 4 KB)
+     * for Live Node Inspector & failure diagnostics (`Docs/05` Section 7, Security Audit S6).
+     */
+    fun dumpRedactedNodeTree(
+        root: UiNodeSnapshot?,
+        maxUtf8Bytes: Int = MAX_NODE_DUMP_UTF8_BYTES,
+    ): String {
+        if (root == null) return "[EMPTY_WINDOW]"
+
+        val sb = StringBuilder(1024)
+        fun visit(node: UiNodeSnapshot, depth: Int) {
+            if (isOwnOverlayNode(node)) return
+            if (sb.length > maxUtf8Bytes * 2) return // Fast stop before final UTF-8 truncation
+
+            val indent = "  ".repeat(depth.coerceAtMost(12))
+            val shortClass = node.className.substringAfterLast('.').ifEmpty { "Node" }
+            val resId = node.viewIdResourceName?.substringAfter(":id/")
+            val safeText = when {
+                node.isPassword -> "[REDACTED_PASSWORD]"
+                !node.text.isNullOrBlank() -> node.text.replace('\n', ' ').trim()
+                else -> null
+            }
+            val safeDesc = node.contentDescription?.replace('\n', ' ')?.trim()?.takeIf { it.isNotEmpty() }
+            val safeHint = node.hintText?.replace('\n', ' ')?.trim()?.takeIf { it.isNotEmpty() }
+
+            val flags = buildList {
+                if (node.isClickable) add("click")
+                if (node.isEditable) add("edit")
+                if (node.isCheckable) add(if (node.isChecked) "checked=true" else "checked=false")
+                if (!node.isEnabled) add("disabled")
+                if (!node.isVisibleToUser) add("hidden")
+            }
+
+            sb.append(indent)
+                .append('[')
+                .append(node.nodePath)
+                .append("] ")
+                .append(shortClass)
+            if (!resId.isNullOrBlank()) {
+                sb.append(" id=").append(resId)
+            }
+            if (safeText != null) {
+                sb.append(" txt=\"").append(safeText).append('"')
+            }
+            if (safeDesc != null) {
+                sb.append(" desc=\"").append(safeDesc).append('"')
+            }
+            if (safeHint != null) {
+                sb.append(" hint=\"").append(safeHint).append('"')
+            }
+            sb.append(" b=[")
+                .append(node.bounds.left).append(',')
+                .append(node.bounds.top).append(',')
+                .append(node.bounds.right).append(',')
+                .append(node.bounds.bottom).append(']')
+            if (flags.isNotEmpty()) {
+                sb.append(' ').append(flags.joinToString(","))
+            }
+            sb.append('\n')
+
+            for (child in node.children) {
+                visit(child, depth + 1)
+            }
+        }
+
+        visit(root, 0)
+        return LogRedactor.redactNodeDump(sb.toString().trimEnd(), maxUtf8Bytes = maxUtf8Bytes)
+    }
+
+    internal fun isOwnOverlayNode(node: UiNodeSnapshot): Boolean =
+        node.packageName.equals(SHOFAST_PACKAGE_NAME, ignoreCase = true)
+
+    /**
+     * Anti-Bot Rule #2 (`AGENTS.md`): never match or click Affiliate Commission Report UI nodes.
+     */
+    internal fun isBlockedCommissionNode(node: UiNodeSnapshot): Boolean {
+        val texts = listOfNotNull(node.text, node.contentDescription)
+        return texts.any { raw ->
+            ShopeeSelectorRegistry.FORBIDDEN_COMMISSION_UI_TERMS.any { forbidden ->
+                raw.contains(forbidden, ignoreCase = true)
+            }
+        }
+    }
+
+    private fun isHeaderOrTabText(node: UiNodeSnapshot): Boolean {
+        val label = (node.text ?: node.contentDescription).orEmpty().trim()
+        return label.equals("Video", ignoreCase = true) ||
+            label.equals("Foto", ignoreCase = true) ||
+            label.equals("Semua", ignoreCase = true) ||
+            label.equals("Galeri", ignoreCase = true)
+    }
+
+    private fun matchesAnyTextOrDesc(
+        node: UiNodeSnapshot,
+        needles: List<String>,
+        exactOnly: Boolean,
+    ): Boolean {
+        val values = listOfNotNull(
+            node.text?.trim()?.takeIf { it.isNotEmpty() },
+            node.contentDescription?.trim()?.takeIf { it.isNotEmpty() },
+        )
+        if (values.isEmpty()) return false
+        return values.any { value ->
+            needles.any { needle ->
+                if (exactOnly) {
+                    value.equals(needle, ignoreCase = true)
+                } else {
+                    value.contains(needle, ignoreCase = true)
+                }
+            }
+        }
+    }
+
+    private fun resolveActionTarget(
+        node: UiNodeSnapshot,
+        parentMap: Map<String, UiNodeSnapshot>,
+        preferEditable: Boolean,
+    ): UiNodeSnapshot {
+        if (preferEditable && node.isEditTextLike) return node
+        if (node.isClickable) return node
+        var cursor: UiNodeSnapshot? = parentMap[node.nodePath]
+        var hops = 0
+        while (cursor != null && hops < 4) {
+            if (cursor.isClickable && !isOwnOverlayNode(cursor)) {
+                return cursor
+            }
+            cursor = parentMap[cursor.nodePath]
+            hops++
+        }
+        return node
+    }
+
+    private fun buildParentMap(root: UiNodeSnapshot): Map<String, UiNodeSnapshot> {
+        val map = HashMap<String, UiNodeSnapshot>(64)
+        fun visit(parent: UiNodeSnapshot) {
+            for (child in parent.children) {
+                map[child.nodePath] = parent
+                visit(child)
+            }
+        }
+        visit(root)
+        return map
+    }
+}

@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">ShoFast</string>
+    <string name="accessibility_service_desc">ShoFast Autopilot membantu mengunggah video terjadwal dan menyematkan keranjang produk affiliate di aplikasi Shopee Indonesia (com.shopee.id) dengan jeda manusiawi.</string>
 </resources>

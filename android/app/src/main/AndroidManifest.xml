@@ -67,6 +67,20 @@
                 android:value="Scheduled Shopee Video upload automation" />
         </service>
 
+        <!-- Accessibility Service strictly scoped to com.shopee.id via accessibility_service_config.xml -->
+        <service
+            android:name=".service.ShoFastAccessibilityService"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
         <!-- WorkManager expedited pre-download foreground service type for API 29-34 -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

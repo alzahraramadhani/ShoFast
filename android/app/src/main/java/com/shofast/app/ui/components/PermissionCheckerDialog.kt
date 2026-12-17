@@ -40,9 +40,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.shofast.app.BuildConfig
 import com.shofast.app.domain.permissions.DevicePermissionChecker
 import com.shofast.app.domain.permissions.PermissionStatusItem
 import com.shofast.app.domain.permissions.ShoFastPermissionType
+import com.shofast.app.service.DebugInspectorTriggerResult
+import com.shofast.app.service.ShoFastAccessibilityService
 import com.shofast.app.ui.theme.ShoFastColors
 import com.shofast.app.ui.theme.ShoFastShapeTokens
 
@@ -53,6 +56,7 @@ fun PermissionCheckerDialog(
 ) {
     val context = LocalContext.current
     var report by remember { mutableStateOf(checker.inspect(context)) }
+    var debugInspectorFeedback by remember { mutableStateOf<String?>(null) }
 
     // Re-evaluate automatically when user returns from Android Settings
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -178,6 +182,63 @@ fun PermissionCheckerDialog(
                             }
                         },
                     )
+                }
+
+                // Debug-only Live Shopee Node Inspector (no USB cable needed; saves <= 4 KB PII-redacted dump to automation_logs)
+                if (BuildConfig.DEBUG) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = ShoFastShapeTokens.Input,
+                        color = ShoFastColors.BackgroundCream,
+                        border = BorderStroke(1.dp, ShoFastColors.BorderSubtle),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Live Shopee Node Inspector (Debug)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = ShoFastColors.TextPrimary,
+                            )
+                            Text(
+                                text = "Tangkap struktur UI com.shopee.id ter-redaksi PII (<= 4 KB) langsung ke Log tanpa kabel USB.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ShoFastColors.TextSecondary,
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    debugInspectorFeedback = when (val res = ShoFastAccessibilityService.triggerDebugInspectorFromUi()) {
+                                        is DebugInspectorTriggerResult.CapturedImmediately ->
+                                            "Dump Shopee (${res.byteSize} B) tersimpan di Log."
+
+                                        DebugInspectorTriggerResult.ArmedForNextShopeeScreen ->
+                                            "Inspector aktif — buka halaman Shopee Video sekarang, dump otomatis masuk ke Log."
+
+                                        DebugInspectorTriggerResult.ServiceNotConnected ->
+                                            "Aktifkan Accessibility Service ShoFast terlebih dahulu."
+
+                                        DebugInspectorTriggerResult.NotDebugBuild -> null
+                                    }
+                                },
+                                shape = ShoFastShapeTokens.Input,
+                                border = BorderStroke(1.dp, ShoFastColors.NavDarkPill),
+                            ) {
+                                Text(
+                                    text = "Inspeksi Node Shopee",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ShoFastColors.NavDarkPill,
+                                )
+                            }
+                            debugInspectorFeedback?.let { feedback ->
+                                Text(
+                                    text = feedback,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ShoFastColors.ShoFastRed,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
