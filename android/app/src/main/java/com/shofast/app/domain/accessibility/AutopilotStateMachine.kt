@@ -11,9 +11,11 @@ import com.shofast.app.domain.autopilot.AutopilotStateMachineRunner
 import com.shofast.app.domain.autopilot.ExactAlarmScheduler
 import com.shofast.app.domain.autopilot.OverlayCountdownManager
 import com.shofast.app.domain.autopilot.StateMachineExecutionResult
+import com.shofast.app.service.ShoFastAccessibilityService
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -79,6 +81,13 @@ class AutopilotStateMachine internal constructor(
         timeouts = StateMachineTimeouts(),
     )
 
+    private class CaptchaOrLoginAbortException(
+        val detection: CaptchaLoginDetection,
+        val redactedNodeDump: String,
+    ) : Exception("Captcha/Login detected: ${detection.matchedKeyword}")
+
+    private val asyncCaptchaAlertRef = AtomicReference<CaptchaOrLoginAbortException?>(null)
+
     override suspend fun executeUpload(
         itemWithProducts: QueueItemWithProducts,
         onStepProgress: suspend (step: Int, totalSteps: Int, label: String) -> Unit,
@@ -92,47 +101,90 @@ class AutopilotStateMachine internal constructor(
             )
         }
 
-        // STATE 1 — Launch Shopee, dismiss promo popups, tap Video tab -> tap (+) Create
-        onStepProgress(1, TOTAL_STEPS, "Membuka Shopee Video...")
-        runState1LaunchShopee()?.let { return it }
-
-        // STATE 2 — JIT MediaStore Publish (T-3s) -> Galeri -> Video tab -> Top-Left #1 -> Lanjutkan
-        onStepProgress(2, TOTAL_STEPS, "Memilih Video #1 Galeri...")
-        runState2PickGalleryVideo(item.id, item.localFilePath)?.let { return it }
-
-        // STATE 3 — Video Editor: preserve Suara Asli untouched -> Lanjutkan
-        onStepProgress(3, TOTAL_STEPS, "Editor Video (Suara Asli)...")
-        runState3VideoEditor()?.let { return it }
-
-        // STATE 4 — Input Caption & Hashtags via ACTION_SET_TEXT (S10) + dismiss soft keyboard
-        onStepProgress(4, TOTAL_STEPS, "Mengisi Caption & Hashtag...")
-        val captionPayload = buildCaptionPayload(item.captionText, item.hashtags)
-        runState4InputCaption(captionPayload)?.let { return it }
-
-        // STATE 5 — Attach 1..6 affiliate products (partial-failure policy: >=1 proceed, 0 abort)
-        onStepProgress(5, TOTAL_STEPS, "Menyematkan Keranjang Produk...")
-        val products = itemWithProducts.sortedProducts.take(MAX_PRODUCTS_PER_VIDEO)
-        val state5Outcome = runState5AttachProducts(
-            queueId = item.id,
-            sequenceNumber = item.sequenceNumber,
-            products = products,
-        )
-        val attachedCount = when (state5Outcome) {
-            is State5Outcome.Attached -> state5Outcome.attachedCount
-            is State5Outcome.Failure -> return state5Outcome.result
+        asyncCaptchaAlertRef.set(null)
+        ShoFastAccessibilityService.setActiveEventListener { liveSnapshot ->
+            val detected = CaptchaLoginDetector.detect(liveSnapshot)
+            if (detected != null) {
+                asyncCaptchaAlertRef.compareAndSet(
+                    null,
+                    CaptchaOrLoginAbortException(
+                        detection = detected,
+                        redactedNodeDump = NodeFinder.dumpRedactedNodeTree(liveSnapshot),
+                    ),
+                )
+            }
         }
 
-        // STATE 6 — Pre-post safety check: force all external social-share toggles (WA/IG/FB) OFF
-        onStepProgress(6, TOTAL_STEPS, "Cek Keamanan Share Sosmed...")
-        runState6PrePostSafetyCheck()?.let { return it }
+        return try {
+            // STATE 1 — Launch Shopee, dismiss promo popups, tap Video tab -> tap (+) Create
+            onStepProgress(1, TOTAL_STEPS, "Membuka Shopee Video...")
+            runState1LaunchShopee()?.let { return it }
 
-        // STATE 7 — Tap Posting, verify confirmation (60s), mark completed, cleanup MP4 & exit
-        onStepProgress(7, TOTAL_STEPS, "Posting & Verifikasi...")
-        return runState7PostAndVerify(
-            itemWithProducts = itemWithProducts,
-            attachedProductsCount = attachedCount,
-            totalProductsCount = products.size,
-        )
+            // STATE 2 — JIT MediaStore Publish (T-3s) -> Galeri -> Video tab -> Top-Left #1 -> Lanjutkan
+            onStepProgress(2, TOTAL_STEPS, "Memilih Video #1 Galeri...")
+            runState2PickGalleryVideo(item.id, item.localFilePath)?.let { return it }
+
+            // STATE 3 — Video Editor: preserve Suara Asli untouched -> Lanjutkan
+            onStepProgress(3, TOTAL_STEPS, "Editor Video (Suara Asli)...")
+            runState3VideoEditor()?.let { return it }
+
+            // STATE 4 — Input Caption & Hashtags via ACTION_SET_TEXT (S10) + dismiss soft keyboard
+            onStepProgress(4, TOTAL_STEPS, "Mengisi Caption & Hashtag...")
+            val captionPayload = buildCaptionPayload(item.captionText, item.hashtags)
+            runState4InputCaption(captionPayload)?.let { return it }
+
+            // STATE 5 — Attach 1..6 affiliate products (partial-failure policy: >=1 proceed, 0 abort)
+            onStepProgress(5, TOTAL_STEPS, "Menyematkan Keranjang Produk...")
+            val products = itemWithProducts.sortedProducts.take(MAX_PRODUCTS_PER_VIDEO)
+            val state5Outcome = runState5AttachProducts(
+                queueId = item.id,
+                sequenceNumber = item.sequenceNumber,
+                products = products,
+            )
+            val attachedCount = when (state5Outcome) {
+                is State5Outcome.Attached -> state5Outcome.attachedCount
+                is State5Outcome.Failure -> return state5Outcome.result
+            }
+
+            // STATE 6 — Pre-post safety check: force all external social-share toggles (WA/IG/FB) OFF
+            onStepProgress(6, TOTAL_STEPS, "Cek Keamanan Share Sosmed...")
+            runState6PrePostSafetyCheck()?.let { return it }
+
+            // STATE 7 — Tap Posting, verify confirmation (60s), mark completed, cleanup MP4 & exit
+            onStepProgress(7, TOTAL_STEPS, "Posting & Verifikasi...")
+            runState7PostAndVerify(
+                itemWithProducts = itemWithProducts,
+                attachedProductsCount = attachedCount,
+                totalProductsCount = products.size,
+            )
+        } catch (abort: CaptchaOrLoginAbortException) {
+            // Instant zero-touch abort — NO clicks, NO back presses, NO auto-retry!
+            StateMachineExecutionResult.CaptchaOrLoginAborted(
+                keywordMatched = abort.detection.matchedKeyword,
+                redactedNodeDump = abort.redactedNodeDump,
+            )
+        } finally {
+            ShoFastAccessibilityService.setActiveEventListener(null)
+            asyncCaptchaAlertRef.set(null)
+        }
+    }
+
+    /**
+     * Reads the current window snapshot and runs the global Captcha/Login detector BEFORE
+     * any interaction is attempted. Throws [CaptchaOrLoginAbortException] immediately for
+     * guaranteed zero-touch abort across all states (`STATE_1..7`).
+     */
+    private fun inspectSnapshotOrAbort(): UiNodeSnapshot? {
+        asyncCaptchaAlertRef.get()?.let { throw it }
+        val snapshot = bridge.getCurrentSnapshot()
+        val detection = CaptchaLoginDetector.detect(snapshot)
+        if (detection != null) {
+            throw CaptchaOrLoginAbortException(
+                detection = detection,
+                redactedNodeDump = NodeFinder.dumpRedactedNodeTree(snapshot),
+            )
+        }
+        return snapshot
     }
 
     internal sealed interface State5Outcome {
@@ -154,7 +206,7 @@ class AutopilotStateMachine internal constructor(
             var dismissedPopupCount = 0
 
             while (true) {
-                val snapshot = bridge.getCurrentSnapshot()
+                val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null || snapshot.packageName != ShopeeSelectorRegistry.SHOPEE_PACKAGE_NAME) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
                     continue
@@ -206,7 +258,7 @@ class AutopilotStateMachine internal constructor(
                 // If create was tapped and we're waiting for camera/gallery to render
                 if (tappedCreateButton) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
-                    val refreshed = bridge.getCurrentSnapshot()
+                    val refreshed = inspectSnapshotOrAbort()
                     if (refreshed != null && NodeFinder.findFirst(refreshed, ShopeeSelectorRegistry.CAMERA_GALLERY_BUTTON) != null) {
                         return@withTimeoutOrNull true
                     }
@@ -263,7 +315,7 @@ class AutopilotStateMachine internal constructor(
             var selectedVideoTile = false
 
             while (true) {
-                val snapshot = bridge.getCurrentSnapshot()
+                val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
                     continue
@@ -350,7 +402,7 @@ class AutopilotStateMachine internal constructor(
     internal suspend fun runState3VideoEditor(): StateMachineExecutionResult? {
         val completed = withTimeoutOrNull(timeouts.state3VideoEditorMs) {
             while (true) {
-                val snapshot = bridge.getCurrentSnapshot()
+                val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
                     continue
@@ -393,7 +445,7 @@ class AutopilotStateMachine internal constructor(
             var captionApplied = false
 
             while (true) {
-                val snapshot = bridge.getCurrentSnapshot()
+                val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
                     continue
@@ -412,7 +464,7 @@ class AutopilotStateMachine internal constructor(
                             captionApplied = true
                             humanizer.humanDelay()
                             // Dismiss soft keyboard if Add Product / Posting buttons are hidden behind IME
-                            val postSnapshot = bridge.getCurrentSnapshot()
+                            val postSnapshot = inspectSnapshotOrAbort()
                             val bottomActionsVisible = postSnapshot != null && (
                                 NodeFinder.findFirst(postSnapshot, ShopeeSelectorRegistry.ADD_PRODUCT_ENTRY_BUTTON) != null ||
                                     NodeFinder.findFirst(postSnapshot, ShopeeSelectorRegistry.FINAL_POST_BUTTON) != null
@@ -459,7 +511,7 @@ class AutopilotStateMachine internal constructor(
         val pickerLoaded = withTimeoutOrNull(timeouts.state5OpenPickerMs) {
             var tappedEntry = false
             while (true) {
-                val snapshot = bridge.getCurrentSnapshot()
+                val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
                     continue
@@ -511,7 +563,7 @@ class AutopilotStateMachine internal constructor(
             val outcome = withTimeoutOrNull(timeouts.state5PerProductMs) {
                 var hadCleanSearchAttempt = false
                 for (query in queries) {
-                    val preSearchSnap = bridge.getCurrentSnapshot() ?: continue
+                    val preSearchSnap = inspectSnapshotOrAbort() ?: continue
                     val searchInput = NodeFinder.findEditableInput(
                         preSearchSnap,
                         ShopeeSelectorRegistry.PRODUCT_SEARCH_INPUT,
@@ -526,7 +578,7 @@ class AutopilotStateMachine internal constructor(
                     if (!textEntered) continue
 
                     // Tap submit button if present on this Shopee version
-                    val afterTextSnap = bridge.getCurrentSnapshot()
+                    val afterTextSnap = inspectSnapshotOrAbort()
                     if (afterTextSnap != null) {
                         val submitBtn = NodeFinder.findFirst(afterTextSnap, ShopeeSelectorRegistry.PRODUCT_SEARCH_SUBMIT)
                         if (submitBtn != null && submitBtn.actionTarget.nodePath != searchInput.nodePath) {
@@ -541,7 +593,7 @@ class AutopilotStateMachine internal constructor(
                     )
                     hadCleanSearchAttempt = true
 
-                    val resultsSnap = bridge.getCurrentSnapshot() ?: continue
+                    val resultsSnap = inspectSnapshotOrAbort() ?: continue
                     val addResultBtn = NodeFinder.findFirst(
                         resultsSnap,
                         ShopeeSelectorRegistry.PRODUCT_ADD_RESULT_BUTTON,
@@ -602,7 +654,7 @@ class AutopilotStateMachine internal constructor(
         // At least 1 product attached -> confirm selection (Selesai / Simpan) and return to Post Details
         val confirmed = withTimeoutOrNull(timeouts.state5OpenPickerMs) {
             while (true) {
-                val snapshot = bridge.getCurrentSnapshot()
+                val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
                     continue
@@ -641,7 +693,7 @@ class AutopilotStateMachine internal constructor(
     internal suspend fun runState6PrePostSafetyCheck(): StateMachineExecutionResult? {
         val completed = withTimeoutOrNull(timeouts.state6SafetyCheckMs) {
             while (true) {
-                val snapshot = bridge.getCurrentSnapshot()
+                val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
                     continue
@@ -683,7 +735,7 @@ class AutopilotStateMachine internal constructor(
             var tappedPost = false
 
             while (true) {
-                val snapshot = bridge.getCurrentSnapshot()
+                val snapshot = inspectSnapshotOrAbort()
                 if (snapshot == null) {
                     bridge.awaitNextScreenUpdate(timeouts.pollIntervalMs)
                     continue

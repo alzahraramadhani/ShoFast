@@ -45,6 +45,7 @@ class Phase7AutopilotExecutionHandler internal constructor(
     private val wakeLockReleaser: () -> Unit,
     private val countdownSeconds: Int = OverlayCountdownManager.DEFAULT_COUNTDOWN_SECONDS,
     private val countdownTickMs: Long = OverlayCountdownManager.DEFAULT_TICK_INTERVAL_MS,
+    private val transientRetryCoordinator: TransientRetryCoordinator? = null,
 ) : AutopilotExecutionHandler {
 
     @Inject
@@ -56,6 +57,7 @@ class Phase7AutopilotExecutionHandler internal constructor(
         exactAlarmScheduler: ExactAlarmScheduler,
         preDownloadScheduler: PreDownloadScheduler,
         notificationHelper: AutopilotNotificationHelper,
+        transientRetryCoordinator: TransientRetryCoordinator,
     ) : this(
         overlayManager = overlayManager,
         stateMachineRunner = stateMachineRunner,
@@ -67,6 +69,7 @@ class Phase7AutopilotExecutionHandler internal constructor(
         clockProvider = { Instant.now() },
         random = SecureRandom(),
         wakeLockReleaser = { AutopilotForegroundService.releaseActiveWakeLockNow() },
+        transientRetryCoordinator = transientRetryCoordinator,
     )
 
     override suspend fun onReadyToExecute(
@@ -245,32 +248,15 @@ class Phase7AutopilotExecutionHandler internal constructor(
                     }
 
                     is StateMachineExecutionResult.CaptchaOrLoginAborted -> {
-                        // Full Captcha/Login handler wired in Micro-Step 7.5; defensive abort here too
-                        handleZeroRetryHardFailure(
+                        handleCaptchaOrLoginInstantAbort(
                             item = item,
-                            stepName = STEP_CAPTCHA_LOGIN_ABORT,
-                            errorMessage = "CAPTCHA_OR_LOGIN_DETECTED: ${result.keywordMatched}",
-                            notifTitle = "Shopee Meminta Verifikasi / Login",
-                            notifMessage = "Otomasi Video #${item.sequenceNumber} dihentikan seketika. Buka Shopee manual.",
+                            keywordMatched = result.keywordMatched,
                             redactedDump = result.redactedNodeDump,
                         )
                     }
 
                     is StateMachineExecutionResult.TransientFailure -> {
-                        // Micro-Step 7.5 replaces this with unified TransientRetryCoordinator (+5m + jitter)
-                        withContext(NonCancellable) {
-                            runCatching { mediaStoreHelper.deletePublishedMediaOnly(item.id) }
-                            runCatching { repository.revertItemAfterEmergencyStopLocal(item.id) }
-                            runCatching {
-                                repository.recordLocalLogOfflineFirst(
-                                    stepName = result.stepName,
-                                    status = "warning",
-                                    message = result.reason,
-                                    queueItemId = item.id,
-                                    debugNodeDump = result.redactedNodeDump,
-                                )
-                            }
-                        }
+                        handleTransientStateMachineFailure(item, result)
                     }
                 }
             }
@@ -287,6 +273,76 @@ class Phase7AutopilotExecutionHandler internal constructor(
             withContext(NonCancellable) {
                 overlayManager.dismiss()
             }
+        }
+    }
+
+    private suspend fun handleCaptchaOrLoginInstantAbort(
+        item: QueueEntity,
+        keywordMatched: String,
+        redactedDump: String?,
+    ) {
+        withContext(NonCancellable) {
+            val errorMessage = "CAPTCHA_OR_LOGIN_DETECTED: Terdeteksi '$keywordMatched' di layar Shopee — " +
+                "otomasi dihentikan seketika tanpa auto-retry."
+            runCatching { wakeLockReleaser() }
+            // Delete JIT MediaStore copy ONLY — preserve staging MP4
+            runCatching { mediaStoreHelper.deletePublishedMediaOnly(item.id) }
+            runCatching {
+                repository.updateQueueStatusOfflineFirst(
+                    queueId = item.id,
+                    newStatus = "failed",
+                    errorMessage = errorMessage,
+                )
+            }
+            runCatching { exactAlarmScheduler.cancelAlarm(item.id) }
+            runCatching {
+                repository.recordLocalLogOfflineFirst(
+                    stepName = STEP_CAPTCHA_LOGIN_ABORT,
+                    status = "error",
+                    message = errorMessage,
+                    queueItemId = item.id,
+                    debugNodeDump = redactedDump,
+                )
+            }
+            runCatching {
+                notificationHelper.showCaptchaOrLoginAlertNotification(
+                    sequenceNumber = item.sequenceNumber,
+                    keywordMatched = keywordMatched,
+                )
+            }
+            triggerBestEffortSync(item.id, reason = "captcha_login_abort")
+        }
+    }
+
+    private suspend fun handleTransientStateMachineFailure(
+        item: QueueEntity,
+        failure: StateMachineExecutionResult.TransientFailure,
+    ) {
+        withContext(NonCancellable) {
+            val coordinator = transientRetryCoordinator
+            if (coordinator != null) {
+                coordinator.handleTransientFailure(
+                    item = item,
+                    stepName = failure.stepName,
+                    reason = failure.reason,
+                    scheduleAlarm = { qId, triggerMs -> exactAlarmScheduler.scheduleExactAlarm(qId, triggerMs) },
+                    cancelAlarm = { qId -> exactAlarmScheduler.cancelAlarm(qId) },
+                    redactedNodeDump = failure.redactedNodeDump,
+                )
+            } else {
+                runCatching { mediaStoreHelper.deletePublishedMediaOnly(item.id) }
+                runCatching { repository.revertItemAfterEmergencyStopLocal(item.id) }
+                runCatching {
+                    repository.recordLocalLogOfflineFirst(
+                        stepName = failure.stepName,
+                        status = "warning",
+                        message = failure.reason,
+                        queueItemId = item.id,
+                        debugNodeDump = failure.redactedNodeDump,
+                    )
+                }
+            }
+            triggerBestEffortSync(item.id, reason = "transient_retry")
         }
     }
 

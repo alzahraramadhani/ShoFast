@@ -5,11 +5,18 @@ import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import com.shofast.app.data.media.MediaStoreHelper
 import com.shofast.app.data.remote.OriginScopedAuthInterceptor
 import com.shofast.app.data.security.SecurePrefsManager
 import com.shofast.app.data.worker.PreDownloadScheduler
+import com.shofast.app.domain.autopilot.ExactAlarmScheduler
+import com.shofast.app.service.AutopilotForegroundService
 import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -26,6 +33,14 @@ class ShoFastApplication : Application(), ImageLoaderFactory, Configuration.Prov
     @Inject
     lateinit var preDownloadScheduler: Lazy<PreDownloadScheduler>
 
+    @Inject
+    lateinit var exactAlarmScheduler: Lazy<ExactAlarmScheduler>
+
+    @Inject
+    lateinit var mediaStoreHelper: Lazy<MediaStoreHelper>
+
+    private val appStartupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
@@ -36,7 +51,20 @@ class ShoFastApplication : Application(), ImageLoaderFactory, Configuration.Prov
         runCatching {
             if (securePrefsManager.get().isPaired()) {
                 preDownloadScheduler.get().ensurePeriodicSyncScheduled()
+                appStartupScope.launch {
+                    runColdStartCrashRecovery()
+                }
             }
+        }
+    }
+
+    internal suspend fun runColdStartCrashRecovery() {
+        val activeIds = AutopilotForegroundService.currentActiveQueueId()?.let { setOf(it) } ?: emptySet()
+        runCatching {
+            mediaStoreHelper.get().sweepOrphanedPublishedShoFastMedia(activeQueueIds = activeIds)
+        }
+        runCatching {
+            exactAlarmScheduler.get().reconcileAlarmsForCurrentDevice(reason = "app_cold_start")
         }
     }
 

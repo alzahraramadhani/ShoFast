@@ -156,10 +156,12 @@ class AutopilotNotificationHelper @Inject constructor(
         sequenceNumber: Long,
         title: String,
         message: String,
+        accentColor: Int = COLOR_SHOFAST_RED,
     ): Boolean {
         ensureChannelsCreated()
         val notification = NotificationCompat.Builder(context, CHANNEL_AUTOPILOT_ERROR)
             .setSmallIcon(R.drawable.ic_notification_shofast)
+            .setColor(accentColor)
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
@@ -171,6 +173,23 @@ class AutopilotNotificationHelper @Inject constructor(
             .build()
 
         return notifySafely(NOTIFICATION_ID_ERROR_BASE + (sequenceNumber.toInt() and 0x0FFF), notification)
+    }
+
+    /**
+     * Posts a high-priority red (`#CD2F34`) alert notification when Captcha or Shopee Login
+     * verification is detected mid-upload (zero auto-retry; manual check required).
+     */
+    fun showCaptchaOrLoginAlertNotification(
+        sequenceNumber: Long,
+        keywordMatched: String,
+    ): Boolean {
+        return showAutopilotErrorNotification(
+            sequenceNumber = sequenceNumber,
+            title = "⚠️ Shopee Meminta Verifikasi / Login",
+            message = "Otomasi Video #$sequenceNumber dihentikan seketika (terdeteksi '$keywordMatched'). " +
+                "Tidak ada auto-retry — buka aplikasi Shopee secara manual untuk memeriksa akun.",
+            accentColor = COLOR_SHOFAST_RED,
+        )
     }
 
     private fun notifySafely(notificationId: Int, notification: Notification): Boolean {
@@ -208,6 +227,7 @@ class AutopilotNotificationHelper @Inject constructor(
         const val NOTIFICATION_ID_FGS = 4101
         const val NOTIFICATION_ID_KEYGUARD_PROMPT = 4102
         const val NOTIFICATION_ID_PRE_DOWNLOAD_FGS = 4103
+        const val COLOR_SHOFAST_RED = 0xFFCD2F34.toInt()
         private const val NOTIFICATION_ID_PHASE6_INFO_BASE = 4200
         private const val NOTIFICATION_ID_ERROR_BASE = 4500
         private const val REQUEST_CODE_OPEN_APP = 4100
