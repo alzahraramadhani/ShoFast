@@ -24,6 +24,7 @@ from app.services.media_signer import verify_signed_media_params
 from app.services.tiktok_downloader import (
     TIKTOK_ALLOWED_EXTRACTORS,
     TikTokDownloadResult,
+    _validate_public_https_media_url,
     build_ytdlp_command,
     check_duplicate_tiktok_video,
     download_tiktok_video,
@@ -262,7 +263,11 @@ async def test_download_tiktok_photo_and_ad_format_errors_return_422(
         out_idx = list(cmd).index("-o") + 1
         return _FailProc(Path(cmd[out_idx]))
 
+    async def _no_fallback(*_args, **_kwargs):
+        return None
+
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+    monkeypatch.setattr(tiktok_downloader, "_download_via_tikwm_fallback", _no_fallback)
 
     with pytest.raises(AppError) as exc_info:
         await download_tiktok_video(
@@ -276,6 +281,81 @@ async def test_download_tiktok_photo_and_ad_format_errors_return_422(
     assert exc_info.value.status_code == 422
     assert expected_snippet in exc_info.value.message
     assert list(tmp_path.glob(f"{tid}.raw*")) == []
+
+
+async def test_download_tiktok_uses_tikwm_fallback_when_ytdlp_reports_format_unavailable(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    tid = "sf_ccccddddeeeeffff0000111122223333"
+    out_file = tmp_path / f"{tid}.raw.mp4"
+    expected_result = TikTokDownloadResult(
+        task_id=tid,
+        tiktok_video_id="7693221008311962900",
+        author="@bluesmurph_id",
+        title="Baju Polkadot Review",
+        duration_sec=10,
+        size_bytes=123456,
+        resolution="unknown",
+        raw_file_path=out_file,
+        file_hash_sha256="a" * 64,
+    )
+
+    class _FailProc:
+        def __init__(self, path: Path) -> None:
+            self.returncode = 1
+            self._path = path
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            self._path.write_bytes(b"corrupt")
+            return b"", b"ERROR: [TikTok] 7693221008311962900: Requested format is not available."
+
+    async def _fake_exec(*cmd, **_kwargs):
+        out_idx = list(cmd).index("-o") + 1
+        return _FailProc(Path(cmd[out_idx]))
+
+    async def _fake_fallback(validated_url: str, **_kwargs):
+        assert validated_url == "https://vt.tiktok.com/ZSGucbqm8/"
+        out_file.write_bytes(b"clean-fallback-mp4")
+        return expected_result
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+    monkeypatch.setattr(tiktok_downloader, "_download_via_tikwm_fallback", _fake_fallback)
+
+    result = await download_tiktok_video(
+        "https://vt.tiktok.com/ZSGucbqm8/",
+        task_id=tid,
+        cache_dir=tmp_path,
+        resolver=_public_resolver,
+    )
+    assert result == expected_result
+
+
+async def test_validate_public_https_media_url_blocks_ssrf_and_foreign_hosts() -> None:
+    ok = await _validate_public_https_media_url(
+        "https://v16-notes.tiktokcdn-us.com/video.mp4",
+        resolver=_public_resolver,
+    )
+    assert ok == "https://v16-notes.tiktokcdn-us.com/video.mp4"
+
+    for bad_url in (
+        "http://v16-notes.tiktokcdn-us.com/video.mp4",
+        "https://evil.com/video.mp4",
+        "https://user:pass@v16-notes.tiktokcdn-us.com/video.mp4",
+    ):
+        with pytest.raises(AppError) as exc_info:
+            await _validate_public_https_media_url(bad_url, resolver=_public_resolver)
+        assert exc_info.value.code == ErrorCode.SSRF_BLOCKED
+
+    async def _private_resolver(_host: str, _port: int) -> list[str]:
+        return ["169.254.169.254"]
+
+    with pytest.raises(AppError) as exc_info:
+        await _validate_public_https_media_url(
+            "https://v16-notes.tiktokcdn-us.com/video.mp4",
+            resolver=_private_resolver,
+        )
+    assert exc_info.value.code == ErrorCode.SSRF_BLOCKED
 
 
 async def test_check_duplicate_tiktok_video_scoped_per_device() -> None:
